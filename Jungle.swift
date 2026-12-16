@@ -106,34 +106,95 @@ func sphere() -> Mesh {
 }
 
 let bark = V(0.20, 0.105, 0.052)
+// Lay alternate leaf pairs along the shoot, each with a folded midrib.
+// Gaps between blades are real openings for light, reflections and contact.
+extension Mesh {
+    mutating func shoot(_ a: V, _ b: V, _ color: V, _ rng: inout Seed, _ scale: Float) {
+        let d = unit(b - a)
+        let side = unit(cross(d, up))
+        let rise = cross(side, d)
+        let curl = 0.21 * scale
+        let mid = blend(a, b, 0.5) + up * curl
+        log(a, mid, 0.014 * scale, 0.009 * scale, bark, 3)
+        log(mid, b, 0.009 * scale, 0.003 * scale, bark, 3)
+        for i in 0..<16 {
+            let t = (Float(i) + 0.4 + 0.5 * rng.next()) / 16
+            let root = t < 0.5 ? blend(a, mid, t * 2) : blend(mid, b, t * 2 - 1)
+            let sign: Float = i % 2 == 0 ? 1 : -1
+            let slope = rng.next() * 1.25 - 0.58 - 0.52 * t
+            let blade = unit(d * (0.23 + 0.6 * t) + sign * side + slope * rise)
+            let size = (0.21 + 0.16 * rng.next()) * (1.12 - 0.31 * t) * scale
+            let wing = unit(cross(blade, up) + up * (0.6 * rng.next() - 0.3)) * (size * 0.177)
+            let tip = root + blade * size - up * (0.18 * size)
+            let lo = root + blade * (0.30 * size)
+            let hi = root + blade * (0.66 * size) - up * (0.059 * size)
+            let ridge = root + blade * (0.48 * size) + up * (0.044 * size)
+            let tint = color * (0.67 + 0.63 * rng.next())
+            for sign: Float in [-1, 1] {
+                let v = wing * sign
+                let color = sign > 0 ? tint : tint * 0.84
+                quad(root, lo + v, hi + v * 0.78, ridge, color)
+                face(ridge, hi + v * 0.78, tip, color * 0.95)
+            }
+        }
+    }
+}
+
 func tree(_ seed: UInt64) -> Mesh {
     var m = Mesh()
     var rng = Seed(state: seed)
-    let crown = V(rng.next() - 0.5, 6 + 3 * rng.next(), rng.next() - 0.5)
-    let tint = blend(V(0.04, 0.16, 0.06), V(0.23, 0.39, 0.055), rng.next())
-    m.log(-up * 0.8, crown, 0.35, 0.16, bark, 9)
-    for i in 0..<17 {
+    let height = 7.2 + 5.2 * rng.next()
+    let spread = 0.85 + 0.4 * rng.next()
+    let tilt = V(rng.next() - 0.5, 0, rng.next() - 0.5) * 2
+    let tint = blend(V(0.068, 0.22, 0.057), V(0.26, 0.41, 0.059), rng.next())
+    var trunk = [-up * 0.6]
+    for i in 1...8 {
+        let t = Float(i) / 8
+        let p = tilt * t + V(sin(5 * t), 0, sin(7 * t)) * 0.24 + up * (height * t)
+        let r = 0.045 + 0.20 * (1 - t)
+        m.log(trunk.last!, p, r + (i == 1 ? 0.18 : 0.038), r, bark, 10)
+        trunk.append(p)
+    }
+    for i in 0..<7 {
         let a = Float(i) * 2.39996
+        let root = V(cos(a), 0, sin(a)) * (1 + rng.next())
+        let knee = root * 0.32 + up * 0.42
+        m.log(trunk[1], knee, 0.19, 0.24, bark)
+        m.log(knee, root - up * 0.16, 0.24, 0.11, bark)
+    }
+    let arms = 13 + Int(seed % 4)
+    let crownStart = 1.65 + 2.8 * rng.next()
+    for i in 0..<arms {
+        let a = Float(i) * 2.39996 + 0.42 * rng.next()
         let axis = V(cos(a), 0, sin(a))
-        let t = Float(i) / 17
-        let root = crown * (0.47 + 0.52 * t)
-        let tip = root + axis * ((2.6 - 1.6 * t) * (0.65 + rng.next() * 0.5)) + up * (1.7 + rng.next())
-        m.log(root, tip, 0.095, 0.035, bark)
-        if i < 6 { m.log(crown * 0.25, axis * 1.0 - up * 0.4, 0.24, 0.08, bark) }
-        for j in 0..<7 {
-            let angle = a + Float(j) * 2.4
-            let end = tip + V(cos(angle), rng.next() * 1.3 - 0.18, sin(angle)) * (0.65 + rng.next() * 0.65)
-            m.log(tip, end, 0.04, 0.016, bark, 3)
-            let color = tint * (0.57 + 0.7 * rng.next() + 0.35 * t)
-            for l in 0..<10 {
-                let b = Float(l) * 2.4 + angle
-                let dir = V(cos(b), 0, sin(b))
-                let side = V(-dir.z, 0, dir.x) * (0.12 + rng.next() * 0.16)
-                let mid = end + dir * 0.43 + up * (0.12 + rng.next() * 0.25)
-                let top = end + dir * (0.63 + 0.59 * rng.next()) + up * (rng.next() * 0.9 - 0.57)
-                let c = color * (0.7 + 0.6 * rng.next())
-                m.quad(end, mid + side, top, mid + up * 0.09, c)
-                m.quad(end, mid + up * 0.09, top, mid - side, c * 0.83)
+        let side = cross(axis, up)
+        let t = (Float(i) + 0.86 * rng.next()) / Float(arms)
+        let joint = crownStart + (8 - crownStart) * t
+        let j = Int(joint)
+        let root = blend(trunk[j], trunk[j + 1], joint - Float(j))
+        let run = (2.9 - 1.6 * t) * spread * (0.65 + 0.68 * rng.next())
+        let end = root + axis * run + up * (0.48 + 2.25 * rng.next())
+        let elbow = blend(root, end, 0.56) + side * (rng.next() - 0.5) + up * (0.81 * rng.next() - 0.38)
+        let bend = blend(root, elbow, 0.44) + up * (0.4 * rng.next() - 0.15)
+        let radius = (0.105 - 0.055 * t) * (0.71 + 0.55 * rng.next())
+        m.log(root, bend, radius, radius * 0.83, bark, 7)
+        m.log(bend, elbow, radius * 0.83, radius * 0.69, bark, 7)
+        m.log(elbow, end, radius * 0.69, 0.026, bark)
+        for j in 0..<6 {
+            let f = Float(j) / 6
+            let base = blend(elbow, end, f)
+            let sign: Float = j % 2 == 0 ? 1 : -1
+            let s = side * sign
+            let tip =
+                base + axis * (0.25 + 0.95 * f) + s * (1.24 - 0.59 * f) + up * (rng.next() * 1.5 - 0.35)
+            m.log(base, tip, 0.034, 0.012, bark, 4)
+            let c = tint * (0.55 + 0.48 * rng.next() + 0.36 * t)
+            for k in 0..<3 {
+                let p = blend(base, tip, 0.3 + Float(k) * 0.34)
+                let angle = Float(k) * 1.61 + a + rng.next() * 0.7
+                let v = V(cos(angle), 0, sin(angle)) + axis * 0.41 + s * 0.22
+                let q = p + v * (0.5 + rng.next() * 0.41) + up * (1.05 * rng.next() - 0.6)
+                m.shoot(p, q, c, &rng, 0.94)
             }
         }
     }
@@ -143,7 +204,8 @@ func tree(_ seed: UInt64) -> Mesh {
 func height(_ x: Float, _ z: Float) -> Float {
     let d = sqrt(x * x + z * z)
     let t = min(1, max(0, (d - 18) / 135))
-    let hills = 30 + 16 * sin(x * 0.031 + sin(z * 0.04)) + 15 * cos(z * 0.025) + 4 * sin(z * 0.1 + x * 0.07)
+    let hills =
+        30 + 16 * sin(x * 0.031 + sin(z * 0.04)) + 15 * cos(z * 0.025) + 4 * sin(z * 0.1 + x * 0.07)
     return -0.02 + t * t * hills
 }
 
@@ -166,7 +228,8 @@ func valley() -> Mesh {
     }
     for i in 0..<52 {
         let t = Float(i)
-        m.block(V(0, 0.14 + t * 0.28, -2 - t * 0.28), V(2.4, 0.14, 0.16), stone * (0.8 + 0.2 * rng.next()))
+        m.block(
+            V(0, 0.14 + t * 0.28, -2 - t * 0.28), V(2.4, 0.14, 0.16), stone * (0.8 + 0.2 * rng.next()))
     }
     for x in [-2, 2] {
         for z in [-20, -16] { m.block(V(Float(x), 16, Float(z)), V(0.46, 1.65, 0.46), stone) }
@@ -201,40 +264,20 @@ func valley() -> Mesh {
             m.face(rim[j], origin + up * h, rim[k], c)
         }
     }
-    // Understory in the sun gaps, with bent blades that transmit light.
-    for _ in 0..<920 {
-        let a = rng.next() * tau
-        let r = 5 + 23 * rng.next()
-        let x = cos(a) * r
-        let z = sin(a) * r
-        if abs(x) < 4 && z < 14 { continue }
-        let base = V(x, height(x, z) - 0.07, z)
-        let size = 0.25 + 1.15 * rng.next()
-        let tint = blend(V(0.06, 0.18, 0.055), V(0.31, 0.52, 0.06), rng.next())
-        for j in 0..<12 {
-            let b = Float(j) * 2.39996 + a
-            let d = V(cos(b), 0, sin(b))
-            let side = cross(d, up) * (size * 0.085)
-            let extent = size * (0.65 + 0.6 * rng.next())
-            let sway = 0.2 + 0.78 * rng.next()
-            let c = tint * (0.6 + 0.52 * rng.next())
-            var l = base
-            var e = base
-            for k in 1...4 {
-                let t = Float(k) * 0.25
-                let center = base + (d * (sway * t) + up * (1.93 * t - 1.42 * t * t)) * extent
-                let width = side * max(0, sin(t * Float.pi))
-                if k == 1 {
-                    m.face(base, center + width, center - width, c * 0.53)
-                } else if k == 4 {
-                    m.face(l, center, e, c)
-                } else {
-                    m.quad(l, center + width, center - width, e, c * (0.5 + 0.6 * t))
-                }
-                l = center + width
-                e = center - width
-            }
-        }
+    return m
+}
+
+// Lower storey: spreading sprays rather than the crown's branching habit.
+func understory(_ seed: UInt64) -> Mesh {
+    var m = Mesh()
+    var rng = Seed(state: seed)
+    let color = blend(V(0.055, 0.18, 0.032), V(0.235, 0.44, 0.053), rng.next())
+    for i in 0..<14 {
+        let a = Float(i) * 2.39996 + rng.next() * 0.22
+        let t = Float(i) / 14
+        let stem = V(cos(a), 0, sin(a)) * (1.0 - 0.64 * t)
+        let end = stem + up * (0.24 + 0.76 * t + rng.next() * 0.28)
+        m.shoot(-up * 0.06, end, color * (0.66 + t * 0.45), &rng, 0.84)
     }
     return m
 }
@@ -242,7 +285,13 @@ func valley() -> Mesh {
 // Matches MTLAccelerationStructureInstanceDescriptor (packed column-major 4x3).
 struct Instance {
     var a, b, c: F
-    var options: UInt32 = 4, mask: UInt32 = 255, table: UInt32 = 0, mesh: UInt32
+    var options: UInt32 = 4, mask: UInt32 = 1, table: UInt32 = 0, mesh: UInt32
+    // Light can cross glass. Picking, primary and contact rays see both masks.
+    static func rigid(_ mesh: Int, _ body: Body, _ id: Int) -> Instance {
+        var item = Instance(mesh + body.shape, body.xyz)
+        if id == 2 || id % 10 == 0 { item.mask = 2 }
+        return item
+    }
     init(_ index: Int, _ p: V = .zero, _ size: Float = 1, _ angle: Float = 0) {
         let x = size * cos(angle)
         let z = size * sin(angle)
@@ -256,15 +305,29 @@ struct Jungle {
     let meshes: [Mesh]
     var instances = [Instance(0)]
     init(count: Int, detail: Int) {
-        meshes = [valley()] + (1...6).map { tree(UInt64($0)) } + [hoop(detail), sphere()]
+        let trees = (1...6).map { tree(UInt64($0)) }
+        let shrubs = (1...3).map { understory(UInt64($0 + 20)) }
+        meshes = [valley()] + trees + shrubs + [hoop(detail), sphere()]
         var rng = Seed()
         while instances.count <= count {
-            let near = instances.count <= min(264, count)
+            let near = instances.count <= min(202, count)
             let x = (rng.next() - 0.5) * (near ? 92 : 1000)
             let z = (rng.next() - 0.5) * (near ? 92 : 1000)
             if abs(x) < 14 && z > -32 && z < 12 { continue }
-            let scale = 0.68 + rng.next() * 0.94
-            instances.append(Instance(1 + instances.count % 6, V(x, height(x, z), z), scale, tau * rng.next()))
+            let scale = 0.48 + rng.next() * 1.17
+            instances.append(
+                Instance(1 + instances.count % trees.count, V(x, height(x, z), z), scale, tau * rng.next()))
+        }
+        for i in 0..<1450 {
+            let a = rng.next() * tau
+            let r = 5 + 23 * rng.next()
+            let x = cos(a) * r
+            let z = sin(a) * r
+            if (abs(x) < 4.4 && z < 14) || (abs(x) < 12 && z < -8) { continue }
+            let scale = 0.36 + 1.23 * rng.next()
+            instances.append(
+                Instance(1 + trees.count + i % shrubs.count, V(x, height(x, z), z), scale, rng.next() * tau)
+            )
         }
     }
 }

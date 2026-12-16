@@ -77,6 +77,7 @@ func movie(_ frames: Int) {
     let save = args.contains("--save")
     let fly = args.contains("--fly")
     let showcase = args.contains("--light")
+    let forest = args.contains("--forest")
     var gpu = [Double]()
     var wall = [Double]()
     var bytes = [UInt8](repeating: 0, count: w * h * 4)
@@ -88,15 +89,22 @@ func movie(_ frames: Int) {
             let frozen = args.contains("--frozen") || (fly && frame < 90) || (showcase && frame < 96)
             if !frozen { for _ in 0..<4 { engine.step(cb) } }
             let camera: Camera
-            if showcase {
-                // Skim the three metals, pull back for the drop and arc around the pile.
-                let a = smooth(0, 4.7, t)
-                let b = smooth(4.5, 11, t)
-                let eye = V(-3.9 + 9.5 * a - 11 * b, 1.52 + 2.45 * a + 1.7 * b, 7.3 + 4.3 * a + 2.5 * b)
+            if forest {
+                let a = smooth(0, 6, t)
+                let eye = V(-8.1 - 3.6 * a, 1.69 + 2.3 * a, 2.1 + 4.4 * a)
+                camera = Camera(from: eye, to: eye + V(-1, 0.21 + 0.64 * a, 0.48), lens: 1.77)
+            } else if showcase {
+                // Skim the spheres, pull back for the drop and arc around the pile.
+                let a = smooth(0, 3.25, t)
+                let b = smooth(2.8, 5.1, t)
+                let c = smooth(4.8, 11, t)
+                let eye = V(
+                    -3.3 + 6.7 * a + 2.2 * b - 11 * c, 1.45 + 5.95 * a - 3.4 * b + 1.7 * c,
+                    7.45 - 3 * a + 7.15 * b + 2.5 * c)
                 let target = V(
-                    -1.85 + 2.65 * a, 1.05 + 3.8 * smooth(2, 4, t) - 3.5 * smooth(4, 5.6, t),
-                    4.2 - 4.3 * a + 1.6 * b)
-                camera = Camera(from: eye, to: target, lens: 1.88)
+                    -1.51 + 2.54 * a - 0.23 * b, 1.05 + 4.95 * a - 4.7 * smooth(3.35, 4.92, t),
+                    4.2 - 4.2 * a + 1.6 * c)
+                camera = Camera(from: eye, to: target, lens: 1.88 + 0.55 * a - 0.55 * b)
             } else if fly {
                 let f = max(0, 1 - t / 3)
                 let eye = V(6 + 30 * f * f, 4.7 + 62 * f * f, 9 + 90 * f * f)
@@ -111,7 +119,8 @@ func movie(_ frames: Int) {
                 wall.append((CACurrentMediaTime() - start) * 1000)
             }
             if save {
-                image.getBytes(&bytes, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+                image.getBytes(
+                    &bytes, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
                 FileHandle.standardOutput.write(Data(bytes))
             }
         }

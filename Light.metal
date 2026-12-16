@@ -41,6 +41,7 @@ float3 direction(float2 xy, float2 size, constant Frame &f) {
 struct Surface {
     float3 pos, n, base;
     float distance, metal, rough, leaf;
+    bool glass;
     uint object;  // 0 for scenery, otherwise 1-based rigid body index
 };
 struct Scene {
@@ -50,11 +51,15 @@ struct Scene {
     device const uint *offset;
     uint sphereMesh;
 
-    bool visible(float3 pos,float3 l,float bias) const {
+    float3 sunlightThrough(float3 pos,float3 l,float bias) const {
         Tracer t; t.assume_geometry_type(geometry_type::triangle);
         t.accept_any_intersection(true);
         ray r(pos,l,bias,155.0f);
-        return t.intersect(r,world).type==intersection_type::none;
+        auto h=t.intersect(r,world);
+        if(h.type==intersection_type::none) return 1;
+        if(instances[h.instance_id].mask!=2 || t.intersect(r,world,1u).type!=intersection_type::none) return 0;
+        // Straight-through tint, not focused caustics.
+        return float3(0.42,0.64,0.60);
     }
     Surface trace(ray r, bool detailed) const {
         Tracer t; t.assume_geometry_type(geometry_type::triangle);
@@ -92,9 +97,14 @@ struct Scene {
                     if(detailed) s.base*=0.74f+0.48f*noise(local.xz*46+local.y*38);
                 }
             }
+            if(ins.mask==2) {
+                s.glass=true;
+                s.base=0; s.metal=0; s.rough=0.065;
+            }
         } else if(s.base.g>s.base.r*1.35f) {
             s.leaf=1;
-            s.base*=float3(0.62,0.57,0.36);
+            s.base*=float3(0.76,0.67,0.38);
+            s.rough=0.46;
         } else if(ins.mesh==0) {
             float2 st=s.pos.xz+s.pos.y*float2(0.56,0.8);
             float coarse=noise(st*0.84f);
@@ -120,7 +130,9 @@ struct Scene {
                 s.n=normalize(s.n+float3(grit-0.5f,grain-0.5f,noise(st*75)-0.5f)*0.19f);
             }
         } else {
-            s.base*=0.48f;
+            float3 p=s.pos-float3(ins.p);
+            float2 bark=float2(p.x+p.z*0.81f,p.y*0.135f);
+            s.base*=0.46f+0.38f*noise(bark*19.0f)+0.21f*noise(bark*67.0f);
         }
         if(dot(s.n,r.direction)>0) s.n=-s.n;
         return s;
@@ -134,7 +146,9 @@ float3 fresnel(Surface s,float v) {
 float3 sunlight(thread const Scene &scene,Surface s,float3 view,float3 l) {
     float nl=dot(s.n,l);
     float transmitted=s.leaf*max(0.0f,-nl);
-    if((nl<=0 && transmitted<=0) || !scene.visible(s.pos,l,0.001f+s.distance*0.00002f)) return 0;
+    if(nl<=0 && transmitted<=0) return 0;
+    float3 light=scene.sunlightThrough(s.pos,l,0.001f+s.distance*0.00002f);
+    if(light.g==0) return 0;
     float3 diffuse=s.base*(1-s.metal)*(max(nl,0.0f)+transmitted*float3(0.97,0.82,0.45));
     float3 h=normalize(l+view);
     // GGX, correlated Smith masking. daylight includes the Lambert 1/pi.
@@ -143,27 +157,58 @@ float3 sunlight(thread const Scene &scene,Surface s,float3 view,float3 l) {
     float a2=square(square(max(0.11f,s.rough)));
     float D=a2/square(nh*nh*(a2-1)+1);
     float V=0.5f/max(0.001f,nl*sqrt(nv*nv*(1-a2)+a2)+nv*sqrt(nl*nl*(1-a2)+a2));
-    return daylight*(diffuse+fresnel(s,dot(view,h))*min(38.0f,D*V*nl));
+    return daylight*light*(diffuse+fresnel(s,dot(view,h))*min(38.0f,D*V*nl));
 }
 float3 environment(Surface s) {
     float up=saturate(0.5f+0.5f*s.n.y);
     return s.base*mix(float3(0.13,0.107,0.066),float3(0.23,0.33,0.49),up)*(1-0.7f*s.metal);
 }
-float3 reflectScene(thread const Scene &scene, Surface first, float3 d, float2 xi) {
+// Refraction uses the actual back face, not an alpha blend or a screen-space
+// offset. The normal returned by trace always opposes the incident ray.
+bool throughGlass(thread const Scene &scene, Surface entry, thread float3 &d,
+                  thread float3 &start, thread float3 &energy) {
+    constexpr float ior=1.5f;
+    energy*=1-fresnel(entry,-dot(entry.n,d));
+    d=refract(d,entry.n,1.0f/ior);
+    for(int k=0;k<2;k++) {
+        Surface exit=scene.trace(ray(start,d,0.001f,3.0f),false);
+        if(exit.object!=entry.object) return false;
+        energy*=exp(-float3(0.28,0.068,0.09)*exit.distance);
+        float3 next=refract(d,exit.n,ior);
+        start=exit.pos;
+        if(length_squared(next)>0) {
+            energy*=1-fresnel(exit,-dot(exit.n,d));
+            d=next;
+            return true;
+        }
+        // One internal reflection for glancing exits.
+        d=reflect(d,exit.n);
+    }
+    return false;
+}
+
+// Trace both paths for primary glass. Later bounces follow transmission
+// through glass and reflection from metals, including across materials.
+float3 specularPath(thread const Scene &scene, Surface s, float3 d, float2 xi, bool transmit) {
     float3 energy=1, radiance=0;
-    Surface s=first;
     for(int i=0;i<2;i++) {
-        energy*=fresnel(s,-dot(s.n,d));
-        float blur=0.36f*square(s.rough);
-        float3 spread=float3(xi-0.5f,fract(xi.x*5)-0.5f);
-        d=normalize(reflect(d,s.n)+blur*spread);
-        s=scene.trace(ray(s.pos,d,0.003f,500.0f),false);
+        float3 start=s.pos;
+        if(transmit) {
+            if(!throughGlass(scene,s,d,start,energy)) break;
+        } else {
+            energy*=fresnel(s,-dot(s.n,d));
+            float blur=0.36f*square(s.rough);
+            float3 spread=float3(xi-0.5f,fract(xi.x*5)-0.5f);
+            d=normalize(reflect(d,s.n)+blur*spread);
+        }
+        s=scene.trace(ray(start,d,0.002f,500.0f),false);
         if(!s.distance) return radiance+energy*sky(d);
         float3 incoming=sunlight(scene,s,-d,sun);
-        bool mirror=s.metal>0.8 && i==0;
-        if(!mirror) incoming+=environment(s);
+        bool follow=(s.metal>0.8f || s.glass) && i==0;
+        if(!follow) incoming+=s.glass ? 0.36f*sky(d):environment(s);
         radiance+=energy*haze(incoming,s.distance,d,s.pos.y);
-        if(!mirror) break;
+        if(!follow) break;
+        transmit=s.glass;
     }
     return radiance;
 }
@@ -185,8 +230,12 @@ kernel void draw(instance_acceleration_structure world [[buffer(0)]],
         float2 xi=sequence(xy,f.number);
         float3 l=normalize(sun+float3(xi-0.5f,0)*0.010f);
         c=sunlight(scene,s,-d,l);
-        if(s.metal>0.8f) c+=reflectScene(scene,s,d,xi);
-        if(s.leaf>0) c+=s.base*float3(0.09,0.14,0.055);
+        if(s.metal>0.8f || s.glass) c+=specularPath(scene,s,d,xi,false);
+        if(s.glass) {
+            c+=specularPath(scene,s,d,xi,true);
+            s.metal=1; // Fully resolved here; exclude from diffuse reconstruction.
+        }
+        if(s.leaf>0) c+=s.base*float3(0.18,0.225,0.11);
     }
     direct.write(half4(half3(c),half(s.object)),xy);
     surface.write(half4(half3(s.n),half(s.distance)),xy);
@@ -286,7 +335,7 @@ kernel void mist(instance_acceleration_structure world [[buffer(0)]],
         float3 p=f.camera.eye.xyz+d*((k+jitter)*length/8);
         if(p.y>23) continue;
         ray r(p,sun,0.01f,40.0f);
-        if(t.intersect(r,world).type==intersection_type::none) light+=1;
+        if(t.intersect(r,world,1u).type==intersection_type::none) light+=1;
     }
     float3 bright=0;
     for(uint y=0;y<8;y+=2) for(uint x=0;x<8;x+=2) {

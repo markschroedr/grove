@@ -102,7 +102,7 @@ final class Engine {
         params = Parameters(count: UInt32(release.count), grid: UInt32(grid))
         let index = jungle.meshes.count - 2
         mesh = index
-        let inst = release.map { Instance(index + $0.shape, $0.xyz) }
+        let inst = release.enumerated().map { Instance.rigid(index, $0.element, $0.offset) }
         // One hierarchy for every ray. Only the leading instances move.
         instances = d.buffer(inst + jungle.instances)
         bodies = d.buffer(release)
@@ -126,7 +126,8 @@ final class Engine {
                 length: max(256, sizes.buildScratchBufferSize), options: .storageModePrivate)!
             let enc = build.makeAccelerationStructureCommandEncoder()!
             enc.build(
-                accelerationStructure: storage, descriptor: desc, scratchBuffer: tmp, scratchBufferOffset: 0)
+                accelerationStructure: storage, descriptor: desc, scratchBuffer: tmp, scratchBufferOffset: 0
+            )
             enc.endEncoding()
             return storage
         }
@@ -177,19 +178,23 @@ final class Engine {
     }
 
     func read() -> [Body] {
-        Array(UnsafeBufferPointer(start: bodies.contents().assumingMemoryBound(to: Body.self), count: count))
+        Array(
+            UnsafeBufferPointer(start: bodies.contents().assumingMemoryBound(to: Body.self), count: count)
+        )
     }
     func reset(_ state: [Body]) {
         precondition(state.count == count)
         // Called only between runs, after outstanding frames finish.
-        state.withUnsafeBytes { bodies.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
+        state.withUnsafeBytes {
+            bodies.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count)
+        }
         memset(pick.contents(), 0, pick.length)
         light?.number = 0
         let out = instances.contents().assumingMemoryBound(to: Instance.self)
         for i in state.indices {
             let b = state[i]
             let q = simd_quatf(vector: b.orientation)
-            var ins = Instance(mesh + b.shape, b.xyz)
+            var ins = Instance.rigid(mesh, b, i)
             let x = q.act(V(1, 0, 0))
             let y = q.act(up)
             let z = q.act(V(0, 0, 1))
@@ -205,7 +210,8 @@ final class Engine {
     func refit(_ cb: MTLCommandBuffer) {
         let e = cb.makeAccelerationStructureCommandEncoder()!
         e.refit(
-            sourceAccelerationStructure: world, descriptor: worldDesc, destinationAccelerationStructure: nil,
+            sourceAccelerationStructure: world, descriptor: worldDesc,
+            destinationAccelerationStructure: nil,
             scratchBuffer: scratch, scratchBufferOffset: 0)
         e.endEncoding()
     }
