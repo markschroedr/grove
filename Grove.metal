@@ -92,6 +92,8 @@ kernel void contacts(instance_acceleration_structure world [[buffer(0)]],
                      device Contact *manifold [[buffer(8)]],
                      constant Params &p [[buffer(9)]],
                      device const uint *counts [[buffer(10)]],
+                     device const uint *active [[buffer(11)]],
+                     device const uint4 *totals [[buffer(12)]],
                      uint id [[threadgroup_position_in_grid]],
                      uint lane [[thread_index_in_threadgroup]],
                      uint width [[threads_per_threadgroup]]) {
@@ -108,7 +110,19 @@ kernel void contacts(instance_acceleration_structure world [[buffer(0)]],
     Contact found={}; uint rank=0, slot=0;
     uint shape=uint(body.position.w), end=counts[shape];
     device const Probe *bank=probes+shape*p.grid*p.grid*12;
-    for(uint i=lane;i<end;i+=width) {
+    // Bit k of lane L's word represents original ray L+128*k. Visiting
+    // low bits first keeps even equal-depth winners identical to a full scan.
+    uint words=((p.grid*p.grid*12+4095)/4096)*128;
+    uint mask=0,base=lane;
+    if(totals[id].x==0) return;
+    for(;;) {
+        while(!mask && base<end) {
+            mask=active[id*words+(base/4096)*128+lane];
+            base+=4096;
+        }
+        if(!mask) break;
+        uint i=base-4096+width*ctz(mask);
+        mask &= mask-1;
         Probe pr=bank[i]; float len=pr.start.w;
         float3 o=body.position.xyz+turn(body.orientation,pr.start.xyz);
         float3 d=turn(body.orientation,pr.travel.xyz);
@@ -130,6 +144,8 @@ kernel void contacts(instance_acceleration_structure world [[buffer(0)]],
         if(cosAngle>=-0.05f) continue;
         float depth=(len-h.distance)*(-cosAngle);
         uint score=(uint(depth*1000000.0f)<<8) | (lane+1);
+        // A deeper moving pair must not evict the fixed support under a stack.
+        if(other==-1) score |= 0x80000000u;
         if(score>rank) {
             float3 s=pr.start.xyz;
             slot=uint(s.x>0)+2*uint(s.y>0)+4*uint(s.z>0);
@@ -163,11 +179,48 @@ void accumulate(device Delta &sum,float3 r,float3 impulse,float inertia) {
         atomic_fetch_add_explicit(&sum.w[k],w[k],memory_order_relaxed);
     }
 }
+// Ball joints are bilateral constraints in the same Jacobi pass. The
+// effective mass maps an impulse to a change in relative anchor velocity.
+struct Joint { float4 a,b; };
+float3x3 angularMass(float3 r,float inertia) {
+    return (float3x3(dot(r,r))-float3x3(r*r.x,r*r.y,r*r.z))*inertia;
+}
+void joinBodies(Joint joint,device const Body *b,device Delta *change,float dt) {
+    uint i=uint(joint.a.w),j=uint(joint.b.w);
+    Body a=b[i],z=b[j];
+    float3 r=turn(a.orientation,joint.a.xyz),s=turn(z.orientation,joint.b.xyz);
+    float3 gap=(z.position.xyz+s)-(a.position.xyz+r);
+    float3 goal=speed(z,s)-speed(a,r)+gap*(0.24f/dt);
+    float3x3 m=float3x3(2.0f)+angularMass(r,invI(a))+angularMass(s,invI(z));
+    float3x3 cof=float3x3(cross(m[1],m[2]),cross(m[2],m[0]),cross(m[0],m[1]));
+    float3 impulse=(0.55f/dot(m[0],cof[0]))*(cof*goal);
+    accumulate(change[i],r,impulse,invI(a));
+    accumulate(change[j],s,-impulse,invI(z));
+}
 kernel void solve(device const Body *b [[buffer(0)]],device Contact *hits [[buffer(1)]],
                   device Delta *change [[buffer(2)]], constant Params &p [[buffer(3)]],
-                  uint index [[thread_position_in_grid]]) {
+                  constant uint &first [[buffer(5)]], device const Contact *previous [[buffer(6)]],
+                  device const Joint *joints [[buffer(7)]],device atomic_uint *participants [[buffer(8)]],
+                  device atomic_uint *fabric [[buffer(9)]],uint index [[thread_position_in_grid]]) {
+    if(index>=p.count*8) {
+        Joint joint=joints[index-p.count*8];
+        if(first) {
+            atomic_store_explicit(&participants[uint(joint.a.w)],1,memory_order_relaxed);
+            atomic_store_explicit(&participants[uint(joint.b.w)],1,memory_order_relaxed);
+        }
+        joinBodies(joint,b,change,p.dt);
+        return;
+    }
     Contact c=hits[index]; if(c.axis.w<=0) return;
     uint i=index/8; int j=int(c.point.w);
+    if(first) {
+        atomic_store_explicit(&participants[i],1,memory_order_relaxed);
+        if(j>=0) atomic_store_explicit(&participants[j],1,memory_order_relaxed);
+        if(j==-2) {
+            uint at=atomic_fetch_add_explicit(&fabric[0],1,memory_order_relaxed);
+            atomic_store_explicit(&fabric[1+at],index,memory_order_relaxed);
+        }
+    }
     float3 n=c.axis.xyz, a=c.point.xyz-b[i].position.xyz;
     float3 dv=speed(b[i],a), t=cross(a,n), z=0;
     float mass=1+invI(b[i])*dot(t,t);
@@ -178,8 +231,18 @@ kernel void solve(device const Body *b [[buffer(0)]],device Contact *hits [[buff
     float vn=dot(dv,n), bias=clamp((c.axis.w-0.0015f)*0.18f/p.dt,0.0f,2.0f);
     float gain=(j>=0 ? 0.10f : 0.16f) / mass;
     float3 old=c.impulse.xyz;
-    float lambda=max(0.0f,dot(old,n)+(max(bias,c.impulse.w)-vn)*gain);
-    float3 slip=old-n*dot(old,n)-(dv-vn*n)*gain;
+    // Warm start only a freshly validated, slow, same-partner support.
+    // The projected impulse is applied once, not once per Jacobi pass.
+    float3 seed=old;
+    if(first && c.point.w!=-2 && abs(vn)<0.6f) {
+        Contact last=previous[index];
+        if(last.point.w==c.point.w && dot(last.axis.xyz,n)>0.97f &&
+           distance(last.point.xyz,c.point.xyz)<0.14f*BODY_SCALE) {
+            seed=last.impulse.xyz*min(0.82f,0.2f/max(1e-8f,length(last.impulse.xyz)));
+        }
+    }
+    float lambda=max(0.0f,dot(seed,n)+(max(bias,c.impulse.w)-vn)*gain);
+    float3 slip=seed-n*dot(seed,n)-(dv-vn*n)*gain;
     float3 next=lambda*n+slip*min(1.0f,0.67f*lambda/max(1e-8f,length(slip)));
     hits[index].impulse.xyz=next;
     accumulate(change[i],a,next-old,invI(b[i]));
@@ -188,7 +251,10 @@ kernel void solve(device const Body *b [[buffer(0)]],device Contact *hits [[buff
 kernel void advance(device Body *bodies [[buffer(0)]], device Instance *instances [[buffer(1)]],
                     device Delta *change [[buffer(2)]], device const Contact *hits [[buffer(3)]],
                     constant Params &p [[buffer(4)]], constant uint &last [[buffer(5)]],
+                    device Contact *previous [[buffer(6)]],device const uint *participants [[buffer(8)]],
                     uint i [[thread_position_in_grid]]) {
+    // All bodies move, but only constraint endpoints need intermediate velocity updates.
+    if(!last && !participants[i]) return;
     Body b=bodies[i];
     for(uint k=0;k<3;k++) {
         b.velocity[k]+=float(atomic_exchange_explicit(&change[i].v[k],0,memory_order_relaxed))*0.00001f;
@@ -197,9 +263,25 @@ kernel void advance(device Body *bodies [[buffer(0)]], device Instance *instance
     if(last) {
         for(uint k=0;k<8;k++) {
             Contact c=hits[i*8+k];
+            previous[i*8+k]=c;
             if(c.axis.w>0) {
                 b.stats[c.point.w<0 ? 0 : 1]+=1;
                 b.stats.z=max(b.stats.z,c.axis.w);
+            }
+        }
+        // Jacobi leaves residual error under a loaded stack. A fixed surface
+        // has no second moving endpoint, so finish its inequalities in place.
+        // Project velocity at the measured contact, including angular motion.
+        for(int pass=0;pass<3;pass++) {
+            for(uint k=0;k<8;k++) {
+                Contact c=hits[i*8+k];
+                if(c.axis.w<=0 || c.point.w!=-1) continue;
+                float3 n=c.axis.xyz,r=c.point.xyz-b.position.xyz;
+                float3 arm=cross(r,n);
+                float rate=clamp(0.25f*(c.axis.w-0.0015f)/p.dt,0.0f,2.0f);
+                float dv=max(0.0f,rate-dot(n,speed(b,r)))/(1+invI(b)*dot(arm,arm));
+                b.velocity.xyz+=n*dv;
+                b.spin.xyz+=arm*(dv*invI(b));
             }
         }
         b.stats.w=max(b.stats.w,length(b.spin.xyz));

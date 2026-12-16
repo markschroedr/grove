@@ -37,14 +37,14 @@ func release(_ count: Int) -> [Body] {
 let demo: Demo? = {
     guard let i = args.firstIndex(of: "--demo") else { return nil }
     guard i + 1 < args.count, let d = Demo(rawValue: args[i + 1]) else {
-        fatalError("Choose --demo atrium, breakshot, vortex or steps")
+        fatalError("Choose --demo atrium, rain, breakshot, vortex or steps")
     }
     return d
 }()
 let device = MTLCreateSystemDefaultDevice()!
 let engine = try Engine(
     device: device, jungle: Jungle(count: trees, detail: detail, demo: demo),
-    release: demo?.release ?? release(n),
+    release: demo?.release(count: args.contains("--bodies") ? n : nil) ?? release(n),
     grid: grid, extra: demo != nil || args.contains("--play") ? 48 : 0)
 
 func still(_ p: V = V(7, 5, 10)) -> Camera { Camera(from: p, to: V(0, 2.4, 0)) }

@@ -267,7 +267,7 @@ kernel void draw(instance_acceleration_structure world [[buffer(0)]],
         c=sunlight(scene,s,-d,l);
         #if COURT
         if(!s.luminous) {
-            // The first five bodies are the basin's luminous glass globes.
+            // The first five bodies are luminous glass globes.
             float irradiance=0;
             for(int j=0;j<5;j++) {
                 float3 toward=float3(instances[j].p)-s.pos;

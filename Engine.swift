@@ -16,6 +16,10 @@ struct Body {
     var shape: Int { Int(position.w) }
     var xyz: V { V(position.x, position.y, position.z) }
 }
+// Ball joint: body-local anchor in xyz, rigid instance index in w.
+struct Joint {
+    let a, b: F
+}
 struct Parameters {
     var count, grid: UInt32
     var dt: Float = 1 / 120
@@ -72,6 +76,9 @@ final class Engine {
     let bodyScale: Float
     let pick, counts: MTLBuffer
     let lanes = MTLSize(width: 128, height: 1, depth: 1)
+    let windows: Windows
+    let previousHits, joints, participants, fabricHits: MTLBuffer
+    let jointCount: Int
     let capacity: Int
     var count: Int { Int(params.count) }
     private var nextThrow: Int
@@ -86,7 +93,10 @@ final class Engine {
         queue = q
         let court = jungle.curtains != nil
         bodyScale = court ? atriumScale : 1
-        let files = ["Grove.metal"] + (court ? ["Drapery.metal", "Palace.metal"] : []) + ["Light.metal"]
+        let files =
+            ["Grove.metal", "Windows.metal"] + (court ? ["Drapery.metal", "Palace.metal"] : []) + [
+                "Light.metal"
+            ]
         let header = "#define COURT \(court ? 1:0)\n#define BODY_SCALE \(bodyScale)f\n"
         let source = try files.map { try String(contentsOfFile: $0, encoding: .utf8) }.joined(
             separator: "\n")
@@ -106,8 +116,13 @@ final class Engine {
         let shapeSampler = try pipeline("sampleShape")
         let compact = try pipeline("compact")
         let kinds = jungle.rigidCount
-        counts = d.makeBuffer(length: kinds * 4, options: .storageModePrivate)!
+        counts = d.makeBuffer(length: kinds * 4, options: .storageModeShared)!
         capacity = release.count + extra
+        let links = jungle.joints
+        jointCount = links.count
+        joints = links.isEmpty ? d.makeBuffer(length: 32)! : d.buffer(links)
+        participants = d.makeBuffer(length: capacity * 4, options: .storageModePrivate)!
+        fabricHits = d.makeBuffer(length: (1 + capacity * 8) * 4, options: .storageModePrivate)!
         nextThrow = release.count
         original = release
         params = Parameters(count: UInt32(release.count), grid: UInt32(grid))
@@ -118,8 +133,9 @@ final class Engine {
         // One hierarchy for every ray. Only the leading instances move.
         instances = d.buffer(inst + jungle.instances)
         bodies = d.buffer(release + Array(repeating: Body(position: .zero), count: extra))
-        probes = d.makeBuffer(length: kinds * 12 * grid * grid * 32, options: .storageModePrivate)!
+        probes = d.makeBuffer(length: kinds * 12 * grid * grid * 32, options: .storageModeShared)!
         hits = d.makeBuffer(length: capacity * 8 * 48, options: .storageModeShared)!
+        previousHits = d.makeBuffer(length: hits.length, options: .storageModeShared)!
         delta = d.makeBuffer(length: capacity * 24, options: .storageModeShared)!
         var base = [UInt32]()
         var all = [F]()
@@ -191,6 +207,7 @@ final class Engine {
             threadsPerThreadgroup: MTLSize(width: compact.threadExecutionWidth, height: 1, depth: 1))
         e.endEncoding()
         let ms = build.finish()
+        windows = try Windows(d, library, jungle, capacity, grid, counts, probes)
         let total =
             (jungle.instances + inst.prefix(release.count)).reduce(0) {
                 $0 + jungle.meshes[Int($1.mesh)].vertices.count / 3
@@ -214,6 +231,8 @@ final class Engine {
             bodies.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count)
         }
         memset(pick.contents(), 0, pick.length)
+        memset(windows.anchors.contents(), 0, windows.anchors.length)
+        memset(previousHits.contents(), 0, previousHits.length)
         light?.number = 0
         let out = instances.contents().assumingMemoryBound(to: Instance.self)
         for i in state.indices {
@@ -252,6 +271,10 @@ final class Engine {
                 from: device.buffer([value]), sourceOffset: 0, to: dst, destinationOffset: id * stride,
                 size: stride)
         }
+        // A recycled slot has a new identity on both sides of any old contact.
+        if count == capacity {
+            copy.fill(buffer: previousHits, range: 0..<previousHits.length, value: 0)
+        }
         upload(body, bodies)
         upload(ins, instances)
         copy.fill(buffer: pick, range: 0..<pick.length, value: 0)
@@ -276,7 +299,10 @@ final class Engine {
         return e
     }
     func detect(_ cb: MTLCommandBuffer) {
+        windows.encode(self, cb)
         let e = scene(cb)
+        e.setBuffer(windows.active, offset: 0, index: 11)
+        e.setBuffer(windows.totals, offset: 0, index: 12)
         e.setBuffer(bodies, offset: 0, index: 6)
         e.setBuffer(probes, offset: 0, index: 7)
         e.setBuffer(hits, offset: 0, index: 8)
@@ -300,14 +326,23 @@ final class Engine {
     }
     func step(_ cb: MTLCommandBuffer) {
         detect(cb)
+        integrate(cb)
+    }
+    func integrate(_ cb: MTLCommandBuffer) {
         let e = cb.makeComputeCommandEncoder()!
         e.setBuffer(bodies, offset: 0, index: 0)
         e.setBuffer(delta, offset: 0, index: 2)
         e.setBytes(&params, length: 16, index: 4)
+        e.setBuffer(previousHits, offset: 0, index: 6)
+        e.setBuffer(joints, offset: 0, index: 7)
+        e.setBuffer(participants, offset: 0, index: 8)
+        e.setBuffer(fabricHits, offset: 0, index: 9)
         for pass in 0..<8 {
+            var first: UInt32 = pass == 0 ? 1 : 0
+            e.setBytes(&first, length: 4, index: 5)
             e.setBuffer(hits, offset: 0, index: 1)
             e.setBytes(&params, length: 16, index: 3)
-            e.dispatch(solve, count * 8)
+            e.dispatch(solve, count * 8 + jointCount)
             e.setBuffer(instances, offset: 0, index: 1)
             e.setBuffer(hits, offset: 0, index: 3)
             var last: UInt32 = pass == 7 ? 1 : 0

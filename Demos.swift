@@ -19,7 +19,7 @@ enum ThrowKind: Int, CaseIterable {
 // These scenes supply only meshes, release states, camera paths and input.
 // After release all motion, including every throw, comes from the same solver.
 enum Demo: String {
-    case breakshot, vortex, steps, atrium
+    case breakshot, vortex, steps, atrium, rain
 
     func build(_ m: inout Mesh) {
         let stone = V(0.35, 0.265, 0.15)
@@ -56,14 +56,15 @@ enum Demo: String {
                 let base = V(cos(a) * 9.4, -0.45, 5 + sin(a) * 9.4)
                 m.log(base, base + up * 10.15, 1.03, 0.65, stone, 12)
             }
-        case .steps, .atrium: break
+        case .steps, .atrium, .rain: break
         }
     }
 
-    var release: [Body] {
+    func release(count: Int?) -> [Body] {
         var bodies = [Body]()
         switch self {
         case .atrium: return Atrium.release
+        case .rain: return Rain.drop(count ?? 384)
         case .breakshot:
             for row in 0..<6 {
                 for col in 0...row {
@@ -97,6 +98,7 @@ enum Demo: String {
     func camera(_ t: Float) -> Camera {
         switch self {
         case .atrium: return Atrium.camera(t)
+        case .rain: return Rain.camera(t)
         case .breakshot:
             let a = smooth(1.35, 6.6, t)
             let b = smooth(6.6, 13.4, t)
@@ -131,6 +133,7 @@ enum Demo: String {
     func toss(at frame: Int) -> ThrowKind? {
         switch self {
         case .atrium: return Atrium.toss(frame)
+        case .rain: return Rain.toss(frame)
         case .breakshot:
             if frame == 33 { return .metal }
             guard (108...339).contains(frame), frame % 21 == 3 else { return nil }

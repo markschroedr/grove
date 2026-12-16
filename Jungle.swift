@@ -319,10 +319,12 @@ struct Instance {
 struct Jungle {
     let meshes: [Mesh]
     var curtains: Curtains?
+    var joints = [Joint]()
     var rigidCount = 2
     var instances = [Instance(0)]
     init(count: Int, detail: Int, demo: Demo? = nil) {
-        if demo == .atrium {
+        if demo == .atrium || demo == .rain {
+            if demo == .rain { joints = Rain.joints }
             let fabric = Curtains()
             curtains = fabric
             instances.append(Instance(1))

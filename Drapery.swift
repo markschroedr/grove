@@ -102,13 +102,13 @@ final class Drapery {
         let e = cb.makeComputeCommandEncoder()!
         let bytes = state.length / 2
         let dest = Int(tick & 1) * bytes
-        var info = SIMD4<UInt32>(UInt32(side), UInt32(engine.count), tick, 0)
+        var info = SIMD4<UInt32>(UInt32(side), 0, tick, 0)
         e.setBytes(&info, length: 16, index: 0)
         e.setBuffer(nodes, offset: 0, index: 1)
         e.setBuffer(state, offset: bytes - dest, index: 2)
         e.setBuffer(state, offset: dest, index: 3)
         e.setBuffer(engine.hits, offset: 0, index: 4)
-        e.setBuffer(engine.bodies, offset: 0, index: 5)
+        e.setBuffer(engine.fabricHits, offset: 0, index: 5)
         e.setBuffer(engine.vertices, offset: 0, index: 6)
         e.setBuffer(engine.offsets, offset: 0, index: 7)
         if !reset {

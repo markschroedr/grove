@@ -2,7 +2,7 @@
 // Displacement is normal to the curtain, with geometric lift at the hem.
 kernel void billow(constant uint4 &info [[buffer(0)]],device const float4 *rest [[buffer(1)]],
                    device const float2 *before [[buffer(2)]],device float2 *after [[buffer(3)]],
-                   device const Contact *hits [[buffer(4)]],device const Body *bodies [[buffer(5)]],
+                   device const Contact *hits [[buffer(4)]],device const uint *fabric [[buffer(5)]],
                    uint i [[thread_position_in_grid]]) {
     uint n=info.x, x=i%n, y=(i/n)%n;
     if(y==0) {after[i]=0;return;}
@@ -14,16 +14,12 @@ kernel void billow(constant uint4 &info [[buffer(0)]],device const float4 *rest 
     float wind=0.07f*sin(2.4f*t+p.z*1.3f)+0.026f*sin(p.y+5*t-p.z*2);
     float v=s.y*0.982f+curve*0.16f+(wind*p.w-s.x)*0.0048f;
     float3 pos=p.xyz+float3(s.x,s.x*s.x*0.25f,0);
-    for(uint k=0;k<info.y;k++) {
-        float3 delta=bodies[k].position.xyz-pos;
-        if(dot(delta,delta)>1.65f) continue;
-        for(uint j=k*8;j<k*8+8;j++) {
-            Contact c=hits[j];
-            if(c.point.w!=-2) continue;
-            float3 r=c.point.xyz-pos;
-            float w=saturate(1-dot(r,r)*3.1f);
-            v-=c.impulse.x*w*w*0.013f;
-        }
+    // Only the constraints that actually touched fabric can move a node.
+    for(uint k=0;k<fabric[0];k++) {
+        Contact c=hits[fabric[1+k]];
+        float3 r=c.point.xyz-pos;
+        float w=saturate(1-dot(r,r)*3.1f);
+        v-=c.impulse.x*w*w*0.013f;
     }
     v=clamp(v,-0.085f,0.085f);
     float bound=min(0.94f,4.0f*p.w);
