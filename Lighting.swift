@@ -4,7 +4,7 @@ import simd
 private struct Frame {
     var camera, previous: Camera
     var jitter, priorJitter: SIMD2<Float>
-    var number, sphereMesh: UInt32
+    var number, sphereMesh, spotlight: UInt32
 }
 
 final class Lighting {
@@ -40,7 +40,7 @@ final class Lighting {
         var frame = Frame(
             camera: camera, previous: previous?.camera ?? camera,
             jitter: seq - floor(seq) - 0.5, priorJitter: previous?.jitter ?? .zero, number: number,
-            sphereMesh: UInt32(engine.mesh + 1))
+            sphereMesh: UInt32(engine.mesh + 1), spotlight: engine.spotlight ? 1 : 0)
         let e = engine.scene(cb)
         e.setBytes(&frame, length: MemoryLayout<Frame>.stride, index: 6)
         e.setBuffer(last, offset: 0, index: 7)
@@ -66,7 +66,8 @@ final class Lighting {
         dispatch(engine.resolve, image)
         e.endEncoding()
         let copy = cb.makeBlitCommandEncoder()!
-        copy.copy(from: engine.instances, sourceOffset: 0, to: last, destinationOffset: 0, size: last.length)
+        copy.copy(
+            from: engine.instances, sourceOffset: 0, to: last, destinationOffset: 0, size: last.length)
         copy.endEncoding()
         previous = frame
         number &+= 1

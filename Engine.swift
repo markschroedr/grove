@@ -67,6 +67,9 @@ final class Engine {
     let scratch: MTLBuffer
     let trace, solve, advance, draw, bounce, mist, resolve, grab: MTLComputePipelineState
     var light: Lighting?
+    var spotlight = false
+    var cloth: Drapery?
+    let bodyScale: Float
     let pick, counts: MTLBuffer
     let lanes = MTLSize(width: 128, height: 1, depth: 1)
     let capacity: Int
@@ -81,9 +84,13 @@ final class Engine {
         device = d
         let q = d.makeCommandQueue()!
         queue = q
-        let library = try d.makeLibrary(
-            source: ["Grove.metal", "Light.metal"].map { try String(contentsOfFile: $0, encoding: .utf8) }
-                .joined(separator: "\n"), options: nil)
+        let court = jungle.curtains != nil
+        bodyScale = court ? atriumScale : 1
+        let files = ["Grove.metal"] + (court ? ["Drapery.metal", "Palace.metal"] : []) + ["Light.metal"]
+        let header = "#define COURT \(court ? 1:0)\n#define BODY_SCALE \(bodyScale)f\n"
+        let source = try files.map { try String(contentsOfFile: $0, encoding: .utf8) }.joined(
+            separator: "\n")
+        let library = try d.makeLibrary(source: header + source, options: nil)
         func pipeline(_ name: String) throws -> MTLComputePipelineState {
             try d.makeComputePipelineState(function: library.makeFunction(name: name)!)
         }
@@ -98,19 +105,20 @@ final class Engine {
         pick = d.buffer([F.zero, F.zero])
         let shapeSampler = try pipeline("sampleShape")
         let compact = try pipeline("compact")
-        counts = d.makeBuffer(length: 2 * 4, options: .storageModePrivate)!
+        let kinds = jungle.rigidCount
+        counts = d.makeBuffer(length: kinds * 4, options: .storageModePrivate)!
         capacity = release.count + extra
         nextThrow = release.count
         original = release
         params = Parameters(count: UInt32(release.count), grid: UInt32(grid))
-        let index = jungle.meshes.count - 2
+        let index = jungle.meshes.count - kinds
         mesh = index
-        var inst = release.enumerated().map { Instance.rigid(index, $0.element, $0.offset) }
+        var inst = release.enumerated().map { Instance.rigid(index, $0.element, $0.offset, court: court) }
         inst += Array(repeating: Instance.hidden(index), count: extra)
         // One hierarchy for every ray. Only the leading instances move.
         instances = d.buffer(inst + jungle.instances)
         bodies = d.buffer(release + Array(repeating: Body(position: .zero), count: extra))
-        probes = d.makeBuffer(length: 2 * 12 * grid * grid * 32, options: .storageModePrivate)!
+        probes = d.makeBuffer(length: kinds * 12 * grid * grid * 32, options: .storageModePrivate)!
         hits = d.makeBuffer(length: capacity * 8 * 48, options: .storageModeShared)!
         delta = d.makeBuffer(length: capacity * 24, options: .storageModeShared)!
         var base = [UInt32]()
@@ -135,6 +143,7 @@ final class Engine {
             enc.endEncoding()
             return storage
         }
+        var fabricDesc: MTLPrimitiveAccelerationStructureDescriptor?
         let blas = jungle.meshes.enumerated().map { id, m in
             let g = MTLAccelerationStructureTriangleGeometryDescriptor()
             g.vertexBuffer = vertexBuffer
@@ -144,9 +153,16 @@ final class Engine {
             g.opaque = true
             let desc = MTLPrimitiveAccelerationStructureDescriptor()
             desc.geometryDescriptors = [g]
+            if court && id == 1 {
+                desc.usage = .refit
+                fabricDesc = desc
+            }
             return make(desc)
         }
         shapes = blas
+        if let fabricDesc, let fabric = jungle.curtains {
+            cloth = try Drapery(d, library, fabric, fabricDesc, blas[1])
+        }
         let desc = MTLInstanceAccelerationStructureDescriptor()
         desc.instanceCount = instances.length / MemoryLayout<Instance>.stride
         desc.instanceDescriptorBuffer = instances
@@ -159,11 +175,11 @@ final class Engine {
             length: max(256, sizes.refitScratchBufferSize, sizes.buildScratchBufferSize),
             options: .storageModePrivate)!
         let e = build.makeComputeCommandEncoder()!
-        for shape in 0..<2 {
+        for shape in 0..<kinds {
             e.setAccelerationStructure(blas[index + shape], bufferIndex: 0)
             e.setBuffer(probes, offset: shape * 12 * grid * grid * 32, index: 1)
             var local = params
-            if shape == 1 { local.extent = 1.01 }
+            local.extent = [1.48, 1.01, 1.01, 3.8][shape] * bodyScale
             e.setBytes(&local, length: 16, index: 2)
             e.dispatch(shapeSampler, grid * grid * 6)
         }
@@ -171,7 +187,7 @@ final class Engine {
         e.setBuffer(probes, offset: 0, index: 0)
         e.setBuffer(counts, offset: 0, index: 1)
         e.dispatchThreadgroups(
-            MTLSize(width: 2, height: 1, depth: 1),
+            MTLSize(width: kinds, height: 1, depth: 1),
             threadsPerThreadgroup: MTLSize(width: compact.threadExecutionWidth, height: 1, depth: 1))
         e.endEncoding()
         let ms = build.finish()
@@ -201,19 +217,12 @@ final class Engine {
         light?.number = 0
         let out = instances.contents().assumingMemoryBound(to: Instance.self)
         for i in state.indices {
-            let b = state[i]
-            let q = simd_quatf(vector: b.orientation)
-            var ins = Instance.rigid(mesh, b, i)
-            let x = q.act(V(1, 0, 0))
-            let y = q.act(up)
-            let z = q.act(V(0, 0, 1))
-            ins.a = F(x, y.x)
-            ins.b = F(y.y, y.z, z.x, z.y)
-            ins.c.x = z.z
-            out[i] = ins
+            out[i] = Instance.rigid(mesh, state[i], i, court: cloth != nil)
         }
         for i in count..<capacity { out[i] = Instance.hidden(mesh) }
         let cb = queue.makeCommandBuffer()!
+        cloth?.reset()
+        cloth?.update(self, cb, reset: true)
         rebuild(cb)
         cb.finish()
     }
@@ -232,7 +241,7 @@ final class Engine {
         precondition(id < capacity)
         nextThrow = id + 1 == capacity ? original.count : id + 1
         params.count = max(params.count, UInt32(id + 1))
-        let body = kind.body(camera)
+        let body = kind.body(camera, scale: bodyScale)
         var ins = Instance(mesh + body.shape, body.xyz)
         ins.mask = kind.glass ? 2 : 1
         // Queue the writes after prior frames instead of mutating in-flight state.
@@ -306,6 +315,7 @@ final class Engine {
             e.dispatch(advance, count)
         }
         e.endEncoding()
+        cloth?.update(self, cb)
         refit(cb)
     }
     func render(_ cb: MTLCommandBuffer, _ image: MTLTexture, _ camera: Camera) {

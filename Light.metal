@@ -3,10 +3,15 @@ struct Camera { float4 eye, forward, right, up; };
 struct Frame {
     Camera camera, previous;
     float2 jitter, priorJitter;
-    uint number, sphereMesh;
+    uint number, sphereMesh, spotlight;
 };
+#if COURT
+constant float3 sun=float3(-0.136156,0.844161,-0.518754);
+constant float3 daylight=float3(3.75,3.17,2.38);
+#else
 constant float3 sun=float3(-0.6110933,0.7363173,0.2905198);
 constant float3 daylight=float3(3.35,2.52,1.56);
+#endif
 constant float3 zenith=float3(0.24,0.49,0.9);
 float square(float x) { return x*x; }
 float hash2(float2 p) {
@@ -42,6 +47,7 @@ struct Surface {
     float3 pos, n, base;
     float distance, metal, rough, leaf;
     bool glass;
+    bool luminous;
     uint object;  // 0 for scenery, otherwise 1-based rigid body index
 };
 struct Scene {
@@ -82,12 +88,30 @@ struct Scene {
                 uint kind=h.instance_id%3;
                 s.base=kind==1 ? float3(0.97,0.57,0.17) : (kind==2 ? float3(0.89,0.92,0.95) : float3(0.73,0.28,0.14));
                 s.metal=1; s.rough=0.065;
-            } else {
+                s.luminous=ins.mask==4;
+            } else if(ins.mesh==sphereMesh+1) {
+                s.metal=1; s.rough=0.07;
+            } else if(ins.mesh==sphereMesh+2) {
                 float3 local=transpose(ins.matrix())*p;
+                if(s.base.r>2) {
+                    s.base.r-=2;s.metal=0.77;s.rough=0.31;
+                } else {
+                    float angle=atan2(local.x,local.z)*5.729578f;
+                    s.base*=0.48f+0.46f*noise(float2(angle*14,local.y*4));
+                    s.base*=smoothstep(0.0f,0.044f,fract(angle))+0.18f;
+                }
+            } else {
+                float3 local=transpose(ins.matrix())*p/BODY_SCALE;
                 float2 radial=normalize(local.xz);
                 float2 uv=float2(length(local.xz)-1.12f,local.y)/float2(0.34f,0.29f);
                 float2 grad=sign(uv)*powr(abs(uv),float2(2.63636f))/float2(0.34f,0.29f);
                 s.n=normalize(ins.matrix()*float3(radial.x*grad.x,grad.y,radial.y*grad.x));
+                #if COURT
+                uint tone=h.instance_id%4;
+                s.base=tone==0 ? float3(0.68,0.018,0.025):tone==1 ? float3(0.015,0.13,0.8):
+                    tone==2 ? float3(0.025,0.55,0.071) : float3(0.91,0.61,0.03);
+                s.rough=0.37;
+                #else
                 bool gold=s.base.y>0.3f;
                 s.metal=gold?0.98f:0.1f; s.rough=gold?0.22f:0.46f;
                 if(gold) s.base=float3(0.96,0.56,0.18);
@@ -96,11 +120,16 @@ struct Scene {
                     s.base=mix(float3(0.016,0.044,0.047),float3(0.052,0.175,0.127),patina);
                     if(detailed) s.base*=0.74f+0.48f*noise(local.xz*46+local.y*38);
                 }
+                #endif
             }
             if(ins.mask==2) {
                 s.glass=true;
                 s.base=0; s.metal=0; s.rough=0.065;
             }
+        #if COURT
+        } else {
+            palaceSurface(v,h.triangle_barycentric_coord,h.primitive_id,s.pos,ins.mesh==1,detailed,s.distance,s.base,s.n,s.metal,s.rough);
+        #else
         } else if(s.base.g>s.base.r*1.35f) {
             s.leaf=1;
             s.base*=float3(0.76,0.67,0.38);
@@ -133,6 +162,7 @@ struct Scene {
             float3 p=s.pos-float3(ins.p);
             float2 bark=float2(p.x+p.z*0.81f,p.y*0.135f);
             s.base*=0.46f+0.38f*noise(bark*19.0f)+0.21f*noise(bark*67.0f);
+        #endif
         }
         if(dot(s.n,r.direction)>0) s.n=-s.n;
         return s;
@@ -144,6 +174,7 @@ float3 fresnel(Surface s,float v) {
     return f+(1-f)*square(square(t))*t;
 }
 float3 sunlight(thread const Scene &scene,Surface s,float3 view,float3 l) {
+    if(s.luminous) return float3(21,8.2,1.35);
     float nl=dot(s.n,l);
     float transmitted=s.leaf*max(0.0f,-nl);
     if(nl<=0 && transmitted<=0) return 0;
@@ -161,7 +192,11 @@ float3 sunlight(thread const Scene &scene,Surface s,float3 view,float3 l) {
 }
 float3 environment(Surface s) {
     float up=saturate(0.5f+0.5f*s.n.y);
+    #if COURT
+    return s.base*mix(float3(0.035,0.022,0.018),float3(0.079,0.104,0.166),up)*(1-0.7f*s.metal);
+    #else
     return s.base*mix(float3(0.13,0.107,0.066),float3(0.23,0.33,0.49),up)*(1-0.7f*s.metal);
+    #endif
 }
 // Refraction uses the actual back face, not an alpha blend or a screen-space
 // offset. The normal returned by trace always opposes the incident ray.
@@ -230,7 +265,34 @@ kernel void draw(instance_acceleration_structure world [[buffer(0)]],
         float2 xi=sequence(xy,f.number);
         float3 l=normalize(sun+float3(xi-0.5f,0)*0.010f);
         c=sunlight(scene,s,-d,l);
-        if(s.metal>0.8f || s.glass) c+=specularPath(scene,s,d,xi,false);
+        #if COURT
+        if(!s.luminous) {
+            // The first five bodies are the basin's luminous glass globes.
+            float irradiance=0;
+            for(int j=0;j<5;j++) {
+                float3 toward=float3(instances[j].p)-s.pos;
+                float r2=dot(toward,toward);
+                float nl=saturate(dot(s.n,toward)*rsqrt(max(0.0001f,r2)));
+                if(r2<18 && nl>0) {
+                    Tracer shadow; shadow.assume_geometry_type(geometry_type::triangle);
+                    shadow.accept_any_intersection(true);
+                    ray segment(s.pos,normalize(toward),0.003f,sqrt(r2));
+                    if(shadow.intersect(segment,world,1u).type==intersection_type::none)
+                        irradiance+=nl*(1-r2/18)/(0.14f+r2);
+                }
+            }
+            c+=s.base*float3(0.95,0.35,0.068)*irradiance;
+            float skyFill=saturate(1.0f-abs(s.pos.x)/7.6f);
+            c+=s.base*(1-s.metal)*mix(float3(0.012,0.008,0.007),float3(0.043,0.048,0.094),skyFill);
+        }
+        #endif
+        if(f.spotlight && !s.luminous) {
+            float alignment=saturate(dot(d,normalize(f.camera.forward.xyz)));
+            float falloff=smoothstep(0.928f,0.999f,alignment)/(1+s.distance*s.distance);
+            float light=saturate(dot(-d,s.n))*falloff;
+            c+=float3(30,25,19)*light*(s.base*(1-0.92f*s.metal)+0.024f);
+        }
+        if((s.metal>0.8f || s.glass) && !s.luminous) c+=specularPath(scene,s,d,xi,false);
         if(s.glass) {
             c+=specularPath(scene,s,d,xi,true);
             s.metal=1; // Fully resolved here; exclude from diffuse reconstruction.
@@ -294,7 +356,11 @@ kernel void bounce(instance_acceleration_structure world [[buffer(0)]],
     float3 c;
     if(source.distance>0) {
         c=environment(source)+sunlight(scene,source,-l,sun);
+        #if COURT
+        c=min(c,float3(1.15f))*mix(0.52f,0.81f,smoothstep(0.0f,0.58f,source.distance));
+        #else
         c=min(c,float3(1.7f));
+        #endif
     } else c=sky(l)*0.63f;
     float age=1;
     if(f.number) {
@@ -331,8 +397,9 @@ kernel void mist(instance_acceleration_structure world [[buffer(0)]],
     Tracer t; t.assume_geometry_type(geometry_type::triangle);
     t.accept_any_intersection(true);
     float jitter=hash2(float2(xy)+0.5f);
-    for(int k=0;k<8;k++) {
-        float3 p=f.camera.eye.xyz+d*((k+jitter)*length/8);
+    constexpr int steps=COURT ? 32 : 8;
+    for(int k=0;k<steps;k++) {
+        float3 p=f.camera.eye.xyz+d*((k+jitter)*length/steps);
         if(p.y>23) continue;
         ray r(p,sun,0.01f,40.0f);
         if(t.intersect(r,world,1u).type==intersection_type::none) light+=1;
@@ -342,7 +409,7 @@ kernel void mist(instance_acceleration_structure world [[buffer(0)]],
         float3 src=float3(direct.read(8*xy+uint2(x,y)).xyz);
         bright+=max(src-1.6f,0.0f);
     }
-    air.write(half4(half3(bright/16),half(light/8)),xy);
+    air.write(half4(half3(bright/16),half(light/steps)),xy);
 }
 float3 film(float3 x) {
     // Shoulder in linear HDR, then sRGB output. Preserve warm highlights.
@@ -375,7 +442,8 @@ kernel void resolve(constant Frame &f [[buffer(6)]],
             float3 indirect=ambient(n)*0.08f;
             float weight=0.08f;
             if(hit.w<55) {
-                for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++) {
+                constexpr int radius=COURT ? 2 : 1;
+                for(int y=-radius;y<=radius;y++) for(int x=-radius;x<=radius;x++) {
                     int2 q=clamp(int2(xy/2)+int2(x,y),int2(0),(int2(size)-1)/2);
                     float4 nearby=float4(surface.read(uint2(q*2)));
                     float4 sample=float4(light.read(uint2(q)));
@@ -394,6 +462,9 @@ kernel void resolve(constant Frame &f [[buffer(6)]],
         for(int x=-1;x<=1;x+=2) for(int y=-1;y<=1;y+=2)
             volume+=float4(air.sample(linearAir,at+float2(x,y)*0.95f))*0.17f;
         float shaft=min(hit.w,42.0f)*volume.w*(0.00072f+0.005f*powr(saturate(dot(d,sun)),6.0f));
+        #if COURT
+        shaft=min(hit.w,30.0f)*volume.w*(0.00225f+0.018f*powr(saturate(dot(d,sun)),6.0f));
+        #endif
         color=film(haze(color,hit.w,d,pos.y)+daylight*shaft+volume.xyz*0.095f);
         if(f.number) {
             float depth;

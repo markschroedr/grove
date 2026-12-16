@@ -30,13 +30,15 @@ private final class Playground: MTKView, MTKViewDelegate {
         keys.insert(event.keyCode)
         guard !event.isARepeat else { return }
         switch event.keyCode {
-        case 3, 18, 19, 20, 21:  // F, 1...4
-            if let index = [18, 19, 20, 21].firstIndex(of: event.keyCode) {
+        case 3, 18, 19, 20, 21, 23, 22:  // F, 1...6
+            if let index = [18, 19, 20, 21, 23, 22].firstIndex(of: event.keyCode) {
+                guard index < 4 || sim.cloth != nil else { return }
                 kind = ThrowKind.allCases[index]
             }
             pending = true
             waiting = false
             hold = false
+        case 37: sim.spotlight.toggle()
         case 49: waiting.toggle()
         case 15:
             resetRequested = true
@@ -69,7 +71,7 @@ private final class Playground: MTKView, MTKViewDelegate {
         let d = V(sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch))
         let right = unit(cross(d, up))
         func key(_ k: UInt16) -> Float { keys.contains(k) ? 1 : 0 }
-        let speed: Float = NSEvent.modifierFlags.contains(.shift) ? 45 : 6
+        let speed: Float = (NSEvent.modifierFlags.contains(.shift) ? 45 : 6) * sqrt(sim.bodyScale)
         let motion = d * (key(13) - key(1)) + right * (key(2) - key(0)) + up * (key(14) - key(12))
         eye += motion * (Float(dt) * speed)
         if resetRequested {
@@ -124,7 +126,7 @@ func play(_ engine: Engine, start: Camera?) {
     window.contentAspectRatio = NSSize(width: 16, height: 9)
     window.isReleasedWhenClosed = false
     window.title =
-        "Grove  ·  F / 1–4: throw   Space: pause   R: reset   WASD QE: fly   Right: look   Left: grab   ·   Inspired by Olivier St-Laurent"
+        "Grove  ·  F / 1–\(engine.cloth == nil ? 4 : 6): throw   L: light   Space: pause   R: reset   WASD QE: fly   Right: look   Left: grab   ·   Inspired by Olivier St-Laurent"
     window.contentView = view
     window.center()
     window.makeKeyAndOrderFront(nil)

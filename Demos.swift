@@ -1,14 +1,16 @@
 import simd
 
 enum ThrowKind: Int, CaseIterable {
-    case metal, jade, crystal, glassRing
+    case metal, jade, crystal, glassRing, mirrorCube, pail
     var glass: Bool { self == .crystal || self == .glassRing }
-    func body(_ camera: Camera) -> Body {
+    func body(_ camera: Camera, scale: Float) -> Body {
         let eye = V(camera.eye.x, camera.eye.y, camera.eye.z)
         let d = unit(V(camera.forward.x, camera.forward.y, camera.forward.z))
         let ring = self == .jade || self == .glassRing
-        var b = Body(position: F(eye + d * 2.15, ring ? 0 : 1))
-        b.velocity = F(d * 19, 0)
+        let shape: Float = self == .pail ? 3 : (self == .mirrorCube ? 2 : (ring ? 0 : 1))
+        let distance: Float = self == .pail ? 4.5 : 2.15
+        var b = Body(position: F(eye + d * (distance * scale), shape))
+        b.velocity = F(d * (19 * sqrt(scale)), 0)
         b.spin = ring ? F(1.7, 4.3, -1.2, 0) : F(-2.8, 0.5, 1.3, 0)
         return b
     }
@@ -17,7 +19,7 @@ enum ThrowKind: Int, CaseIterable {
 // These scenes supply only meshes, release states, camera paths and input.
 // After release all motion, including every throw, comes from the same solver.
 enum Demo: String {
-    case breakshot, vortex, steps
+    case breakshot, vortex, steps, atrium
 
     func build(_ m: inout Mesh) {
         let stone = V(0.35, 0.265, 0.15)
@@ -54,13 +56,14 @@ enum Demo: String {
                 let base = V(cos(a) * 9.4, -0.45, 5 + sin(a) * 9.4)
                 m.log(base, base + up * 10.15, 1.03, 0.65, stone, 12)
             }
-        case .steps: break
+        case .steps, .atrium: break
         }
     }
 
     var release: [Body] {
         var bodies = [Body]()
         switch self {
+        case .atrium: return Atrium.release
         case .breakshot:
             for row in 0..<6 {
                 for col in 0...row {
@@ -93,6 +96,7 @@ enum Demo: String {
 
     func camera(_ t: Float) -> Camera {
         switch self {
+        case .atrium: return Atrium.camera(t)
         case .breakshot:
             let a = smooth(1.35, 6.6, t)
             let b = smooth(6.6, 13.4, t)
@@ -126,6 +130,7 @@ enum Demo: String {
 
     func toss(at frame: Int) -> ThrowKind? {
         switch self {
+        case .atrium: return Atrium.toss(frame)
         case .breakshot:
             if frame == 33 { return .metal }
             guard (108...339).contains(frame), frame % 21 == 3 else { return nil }

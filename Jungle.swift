@@ -35,8 +35,11 @@ struct Mesh {
         for i in 1...n {
             let t = Float(i) * tau / Float(n)
             let q = i == n ? u : u * cos(t) + v * sin(t)
-            quad(a + p * r, a + q * r, b + q * s, b + p * s, color * (0.87 + 0.13 * sin(t * 3)))
-            face(b + p * s, b + q * s, b, color * 1.6)
+            let metal = color.x > 2
+            quad(
+                a + p * r, a + q * r, b + q * s, b + p * s,
+                metal ? color : color * (0.87 + 0.13 * sin(t * 3)))
+            face(b + p * s, b + q * s, b, metal ? color : color * 1.6)
             face(a + q * r, a + p * r, a, color)
             p = q
         }
@@ -292,9 +295,16 @@ struct Instance {
         return item
     }
     // Light can cross glass. Picking, primary and contact rays see both masks.
-    static func rigid(_ mesh: Int, _ body: Body, _ id: Int) -> Instance {
+    static func rigid(_ mesh: Int, _ body: Body, _ id: Int, court: Bool) -> Instance {
         var item = Instance(mesh + body.shape, body.xyz)
-        if id == 2 || id % 10 == 0 { item.mask = 2 }
+        let q = simd_quatf(vector: body.orientation)
+        let x = q.act(V(1, 0, 0))
+        let y = q.act(up)
+        let z = q.act(V(0, 0, 1))
+        item.a = F(x, y.x)
+        item.b = F(y.y, y.z, z.x, z.y)
+        item.c.x = z.z
+        item.mask = court ? Atrium.mask(id) : ((id == 2 || id % 10 == 0) ? 2 : 1)
         return item
     }
     init(_ index: Int, _ p: V = .zero, _ size: Float = 1, _ angle: Float = 0) {
@@ -308,8 +318,27 @@ struct Instance {
 }
 struct Jungle {
     let meshes: [Mesh]
+    var curtains: Curtains?
+    var rigidCount = 2
     var instances = [Instance(0)]
     init(count: Int, detail: Int, demo: Demo? = nil) {
+        if demo == .atrium {
+            let fabric = Curtains()
+            curtains = fabric
+            instances.append(Instance(1))
+            var cube = Mesh()
+            cube.block(.zero, V(repeating: 1), V(repeating: 0.9))
+            let rigid = [hoop(detail), sphere(), cube, Mesh.pail()].map { src in
+                var m = src
+                for i in m.vertices.indices {
+                    m.vertices[i] *= F(atriumScale, atriumScale, atriumScale, 1)
+                }
+                return m
+            }
+            rigidCount = rigid.count
+            meshes = [.palace(), fabric.mesh] + rigid
+            return
+        }
         let trees = (1...6).map { tree(UInt64($0)) }
         let shrubs = (1...3).map { understory(UInt64($0 + 20)) }
         var terrain = valley()

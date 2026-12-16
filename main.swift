@@ -37,7 +37,7 @@ func release(_ count: Int) -> [Body] {
 let demo: Demo? = {
     guard let i = args.firstIndex(of: "--demo") else { return nil }
     guard i + 1 < args.count, let d = Demo(rawValue: args[i + 1]) else {
-        fatalError("Choose --demo breakshot, vortex or steps")
+        fatalError("Choose --demo atrium, breakshot, vortex or steps")
     }
     return d
 }()
@@ -99,6 +99,7 @@ func movie(_ frames: Int) {
             let camera: Camera
             if let demo {
                 camera = demo.camera(t)
+                engine.spotlight = demo == .atrium && (23..<30).contains(t)
                 if !frozen, let kind = demo.toss(at: frame) { engine.toss(cb, camera, kind) }
             } else if forest {
                 let a = smooth(0, 6, t)
@@ -151,5 +152,5 @@ if args.contains("--play") {
 } else if args.contains("--inspect") {
     inspect(option("--ticks", 360))
 } else {
-    movie(option("--frames", demo == nil ? 12 : 450))
+    movie(option("--frames", demo == nil ? 12 : (demo == .atrium ? Atrium.frames : 450)))
 }

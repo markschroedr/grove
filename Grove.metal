@@ -47,7 +47,7 @@ kernel void sampleShape(primitive_acceleration_structure shape [[buffer(0)]],
     if(h.type!=intersection_type::none) {
         auto b=test.intersect(ray(a,d,h.distance+0.0002,2*p.extent),shape);
         if(b.type!=intersection_type::none) {
-            float depth=min(0.38f,(b.distance-h.distance)*0.5f);
+            float depth=min(0.38f*BODY_SCALE,(b.distance-h.distance)*0.5f);
             pr.start=float4(a+d*(h.distance+depth),depth);
             pr.travel=float4(-d,0);
             auto next=test.intersect(ray(a,d,b.distance+0.0002,2*p.extent),shape);
@@ -118,6 +118,12 @@ kernel void contacts(instance_acceleration_structure world [[buffer(0)]],
         int other=h.instance_id<p.count ? int(h.instance_id) : -1;
         Instance ins=instances[h.instance_id];
         float3 n=normalize(ins.matrix()*normal(vertices+offset[ins.mesh]+3*h.primitive_id));
+        #if COURT
+        if(ins.mesh==1) {
+            other=-2;
+            if(dot(n,d)>0) n=-n;
+        }
+        #endif
         float cosAngle=dot(n,d);
         // Outward ray crosses an entering face. Back faces are exits,
         // not extra constraints from the opposite side of a thin branch.
@@ -149,7 +155,7 @@ kernel void contacts(instance_acceleration_structure world [[buffer(0)]],
 
 // Relaxed projected Jacobi. Each contact applies equal and opposite impulses.
 // Integer accumulation keeps cross-workgroup sums independent of GPU ordering.
-float invI(Body b) { return b.position.w==1 ? 2.5f : 0.93f; } // unit mass, scalar ring inertia
+float invI(Body b) { return (b.position.w==1 ? 2.5f : (b.position.w==2 ? 1.5f:(b.position.w==3 ? 0.23f:0.93f)))/(BODY_SCALE*BODY_SCALE); } // unit mass, scalar ring inertia
 void accumulate(device Delta &sum,float3 r,float3 impulse,float inertia) {
     int3 v=int3(round(impulse*100000)), w=int3(round(cross(r,impulse)*(inertia*100000)));
     for(uint k=0;k<3;k++) {

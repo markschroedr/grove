@@ -8,6 +8,7 @@ Double-click **Grove.command** or run `./run --play`. Space releases or pauses, 
 
 Press **1** metal ball, **2** jade ring, **3** glass ball or **4** glass ring to throw from the centre of the view. Tap or hold **F** to repeat the selected throw while flying. After 48 throws the oldest thrown object is reused. R clears throws and restores the release.
 
+- **Atrium.command** or `./run --demo atrium --play` — original procedural Sponza interpretation. L toggles the camera light. 5 throws a mirror cube, 6 a wooden pail. `./run --demo atrium --save` records 54 seconds. The six lower fabrics are pinned, damped membranes driven by contact impulses and wind, not full cloth with self-collision. The balcony swags and chains are fixed. Five mobile globes light the side aisle with approximate falloff and ray-traced occlusion from opaque geometry.
 - `./run --demo breakshot --play` — fly around the billiard terrace. Also try `vortex` (open funnel) or `steps` (temple cascade).
 - `./run --demo vortex --save` — 15-second camera and throw sequence. The same three cases work here.
 
@@ -22,4 +23,4 @@ Camera, light and contact rays share one instance hierarchy. At load, six sets o
 
 The renderer traces sun visibility and up to two specular bounces at native resolution. Glass traces both faces, with thickness-dependent absorption. Shadows approximate transmission without caustics. Glass is rigid and does not fracture. Diffuse indirect light uses one cosine-weighted ray per 2×2 pixels near the camera. Motion reprojection and depth/normal rejection reuse lighting across frames. Distant surfaces use a sky approximation. Light shafts sample foreground visibility at 1/8 width and height.
 
-Sampling is approximate. Fine features can fall between rays. More than two solid intervals per line can hide interior surfaces. Fast motion can tunnel. Probe depth is not an exact separation distance. The demonstration uses two rigid shapes, approximate ring inertia, and a fixed forest.
+Sampling is approximate. Fine features can fall between rays. More than two solid intervals per line can hide interior surfaces. Fast motion can tunnel. Probe depth is not an exact separation distance. The jungle uses two rigid shapes, approximate ring inertia, and a fixed forest. The courtyard adds mirror cubes and a hollow pail; handle and shell contacts are sampled, not guaranteed.
