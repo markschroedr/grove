@@ -1,0 +1,11 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+mkdir -p .build
+for src in *.swift; do
+  if [[ "$src" -nt .build/Grove ]]; then
+    swiftc -O *.swift -o .build/Grove
+    break
+  fi
+done
+exec .build/Grove "$@"
