@@ -7,22 +7,23 @@ enum Rain {
         Joint(a: F(spacing / 2, 0, 0, Float(i)), b: F(-spacing / 2, 0, 0, Float(i + 1)))
     }
 
-    static func camera(_ t: Float) -> Camera {
-        let a = smooth(0, 4, t)
-        let b = smooth(4, 10, t)
-        let c = smooth(10, 15, t)
-        let eye = V(
-            2.07 - 3.5 * a + 2.6 * b, 4.25 - 2.92 * a + 1.12 * b + 5 * c, 12.6 - 3.54 * a + 0.65 * b - 4 * c
-        )
-        let focus = V(0.77 * sin(t * 2) * b, 0.84 + 3.4 * (1 - smooth(0, 1.45, t)) + 0.38 * c, 3.36)
-        return Camera(from: eye, to: focus, lens: 1.48 + 0.51 * a - 0.38 * c)
-    }
+    static let tour = [
+        Shot(
+            10, V(-1.88, 9.76, -5.52), V(-0.55, 7.75, -6.53), V(1.29, 4.39, -5.51), V(1.17, 2.49, -3.83),
+            V(0, 3.19, 3.32), V(0, 0.46, 3.29), 1.65, bend: V(0, -2.34, 0)),
+        Shot(
+            22, V(1.79, 1.42, 9.78), V(0.94, 0.96, 9.14), V(-1.35, 1.01, 8.61), V(-2.12, 1.56, 7.41),
+            V(0.65, 0.64, 3.75), V(-0.83, 0.49, 3.03), 2.11),
+        Shot(
+            32, V(-1.55, 2.52, 8.41), V(-0.81, 3.8, 9.2), V(0.87, 7.65, 8.34), V(1.32, 10.64, 6.58),
+            V(-0.68, 0.53, 3.72), V(0.22, 0.48, 2.46), 1.73),
+    ]
     static func toss(_ frame: Int) -> ThrowKind? {
         switch frame {
-        case 137, 169, 207: return .metal
-        case 184, 234: return .jade
-        case 251: return .pail
-        case 274: return .mirrorCube
+        case 7 * 30, 11 * 30, 15 * 30, 20 * 30: return .metal
+        case 13 * 30, 18 * 30: return .jade
+        case 16 * 30: return .pail
+        case 24 * 30: return .mirrorCube
         default: return nil
         }
     }

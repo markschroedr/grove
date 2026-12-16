@@ -42,14 +42,16 @@ let demo: Demo? = {
     return d
 }()
 let device = MTLCreateSystemDefaultDevice()!
-let engine = try Engine(
-    device: device, jungle: Jungle(count: trees, detail: detail, demo: demo),
-    release: demo?.release(count: args.contains("--bodies") ? n : nil) ?? release(n),
-    grid: grid, extra: demo != nil || args.contains("--play") ? 48 : 0)
+func makeEngine(_ scene: Demo?) -> Engine {
+    try! Engine(
+        device: device, jungle: Jungle(count: trees, detail: detail, demo: scene),
+        release: scene?.release(count: args.contains("--bodies") ? n : nil) ?? release(n),
+        grid: grid, extra: scene != nil || args.contains("--play") ? 48 : 0)
+}
 
 func still(_ p: V = V(7, 5, 10)) -> Camera { Camera(from: p, to: V(0, 2.4, 0)) }
 
-func inspect(_ frames: Int) {
+func inspect(_ engine: Engine, _ frames: Int) {
     for tick in 1...frames {
         autoreleasepool {
             let cmd = engine.queue.makeCommandBuffer()!
@@ -71,11 +73,13 @@ func percentiles(_ v: [Double]) -> String {
     let a = v.sorted()
     return String(format: "%.2f/%.2f ms", a[a.count / 2], a[Int(Double(a.count) * 0.95)])
 }
-func smooth(_ lo: Float, _ hi: Float, _ x: Float) -> Float {
-    let v = min(1, max(0, (x - lo) / (hi - lo)))
-    return v * v * (3 - 2 * v)
-}
-func movie(_ frames: Int) {
+func movie(
+    _ engine: Engine, _ shots: [Shot], _ frames: Int, fps: Int = 30,
+    startTime: Float = 0, releaseTime: Float = 0
+) {
+    let demo = engine.demo
+    let meter = Performance(device.name)
+    let stepCount = 120 / fps
     let w = option("--width", 1920)
     let h = w * 9 / 16
     let desc = MTLTextureDescriptor.texture2DDescriptor(
@@ -84,47 +88,40 @@ func movie(_ frames: Int) {
     desc.storageMode = .shared
     let image = device.makeTexture(descriptor: desc)!
     let save = args.contains("--save")
-    let fly = args.contains("--fly")
-    let showcase = args.contains("--light")
-    let forest = args.contains("--forest")
     var gpu = [Double]()
     var wall = [Double]()
     var bytes = [UInt8](repeating: 0, count: w * h * 4)
+    // Continue the closing shot at the correct simulation time on frame zero.
+    for _ in 0..<Int(startTime * 2) where !args.contains("--frozen") {
+        autoreleasepool {
+            let cb = engine.queue.makeCommandBuffer()!
+            for _ in 0..<60 { engine.step(cb) }
+            cb.finish()
+        }
+    }
     for frame in 0..<frames {
         autoreleasepool {
+            let t = startTime + Float(frame) / Float(fps)
+            let camera = shots.isEmpty ? still() : shots.camera(t)
+            engine.spotlight = demo == .atrium && (132..<145).contains(t)
+            if save && (frame == 0 || shots.contains(where: { $0.end == t })) {
+                // A cut has no useful history. Settle the lighting at the incoming pose
+                // without advancing the simulation or charging hidden frames to the meter.
+                engine.light?.number = 0
+                for _ in 0..<8 {
+                    let warm = engine.queue.makeCommandBuffer()!
+                    engine.render(warm, image, camera)
+                    warm.finish()
+                }
+            }
             let start = CACurrentMediaTime()
             let cb = engine.queue.makeCommandBuffer()!
-            let t = Float(frame) / 30
-            let frozen = args.contains("--frozen") || (fly && frame < 90) || (showcase && frame < 96)
-            let camera: Camera
-            if let demo {
-                camera = demo.camera(t)
-                engine.spotlight = demo == .atrium && (36..<42).contains(t)
-                if !frozen, let kind = demo.toss(at: frame) { engine.toss(cb, camera, kind) }
-            } else if forest {
-                let a = smooth(0, 6, t)
-                let eye = V(-8.1 - 3.6 * a, 1.69 + 2.3 * a, 2.1 + 4.4 * a)
-                camera = Camera(from: eye, to: eye + V(-1, 0.21 + 0.64 * a, 0.48), lens: 1.77)
-            } else if showcase {
-                // Skim the spheres, pull back for the drop and arc around the pile.
-                let a = smooth(0, 3.25, t)
-                let b = smooth(2.8, 5.1, t)
-                let c = smooth(4.8, 11, t)
-                let eye = V(
-                    -3.3 + 6.7 * a + 2.2 * b - 11 * c, 1.45 + 5.95 * a - 3.4 * b + 1.7 * c,
-                    7.45 - 3 * a + 7.15 * b + 2.5 * c)
-                let target = V(
-                    -1.51 + 2.54 * a - 0.23 * b, 1.05 + 4.95 * a - 4.7 * smooth(3.35, 4.92, t),
-                    4.2 - 4.2 * a + 1.6 * c)
-                camera = Camera(from: eye, to: target, lens: 1.88 + 0.55 * a - 0.55 * b)
-            } else if fly {
-                let f = max(0, 1 - t / 3)
-                let eye = V(6 + 30 * f * f, 4.7 + 62 * f * f, 9 + 90 * f * f)
-                camera = Camera(from: eye, to: V(0, 2.3 + 6 * f, -15 * f))
-            } else {
-                camera = still()
+            if !args.contains("--frozen") && t >= releaseTime {
+                if frame % (fps / 30) == 0, let kind = demo?.toss(at: frame / (fps / 30)) {
+                    engine.toss(cb, camera, kind)
+                }
+                for _ in 0..<stepCount { engine.step(cb) }
             }
-            if !frozen { for _ in 0..<4 { engine.step(cb) } }
             engine.render(cb, image, camera)
             let ms = cb.finish()
             if frame >= min(3, frames - 1) {
@@ -134,6 +131,8 @@ func movie(_ frames: Int) {
             if save {
                 image.getBytes(
                     &bytes, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+                _ = meter.measure(ms, bodies: engine.count, refresh: fps / 2)
+                meter.stamp(&bytes, width: w, height: h)
                 FileHandle.standardOutput.write(Data(bytes))
             }
         }
@@ -147,10 +146,46 @@ func movie(_ frames: Int) {
         "\(states.count) bodies, static \(Int(stat.x)), mutual \(Int(stat.y)), max probe depth \(states.map{$0.stats.z}.max()!), lowest y \(states.map{$0.position.y}.min()!), mean speed \(states.map{simd_length($0.velocity)}.reduce(0,+)/Float(states.count))"
     )
 }
-if args.contains("--play") {
-    play(engine, start: demo?.camera(0))
-} else if args.contains("--inspect") {
-    inspect(option("--ticks", 360))
+if args.contains("--reel") {
+    // 240 s at 60 fps, two native simulation steps per frame. Never interpolate frames.
+    func part(_ scene: Demo?, _ shots: [Shot], seconds: Int, from: Float = 0, releaseAt: Float = 0) {
+        autoreleasepool {
+            movie(makeEngine(scene), shots, seconds * 60, fps: 60, startTime: from, releaseTime: releaseAt)
+        }
+    }
+    part(nil, [Valley.ridge], seconds: 10, from: 12)
+    part(nil, [Valley.forest], seconds: 10)
+    part(.atrium, Atrium.tour, seconds: 158)
+    part(.rain, Rain.tour, seconds: 32)
+    part(nil, Valley.cascade, seconds: 18, releaseAt: 7)
+    part(nil, [Valley.ridge], seconds: 12)
 } else {
-    movie(option("--frames", demo == nil ? 12 : (demo == .atrium ? Atrium.frames : 450)))
+    let engine = makeEngine(demo)
+    let shots: [Shot]
+    let delay: Float
+    if let demo {
+        shots = demo.tour
+        delay = 0
+    } else if args.contains("--forest") {
+        shots = [Valley.forest]
+        delay = 0
+    } else if args.contains("--light") {
+        shots = Valley.cascade
+        delay = 7
+    } else if args.contains("--fly") {
+        shots = [Valley.approach]
+        delay = 3
+    } else {
+        shots = []
+        delay = 0
+    }
+    if args.contains("--play") {
+        play(engine, start: demo?.tour.camera(0))
+    } else if args.contains("--inspect") {
+        inspect(engine, option("--ticks", 360))
+    } else {
+        movie(
+            engine, shots, option("--frames", shots.last.map { Int($0.end * 30) } ?? 12), releaseTime: delay
+        )
+    }
 }

@@ -14,6 +14,20 @@ private final class Playground: MTKView, MTKViewDelegate {
     var pointer = SIMD2<Float>.zero
     var elapsed = 0.0, lastTime = 0.0
     let slots = DispatchSemaphore(value: 2)
+    private lazy var meter = Performance(sim.device.name)
+    private let readout = CALayer()
+
+    private func showTiming(_ ms: Double, bodies: Int) {
+        guard let strip = meter.measure(ms, bodies: bodies, refresh: 20) else { return }
+        let scale = bounds.width / 1920
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        readout.contents = strip
+        readout.frame = CGRect(
+            x: 30 * scale, y: 30 * scale, width: CGFloat(strip.width) * scale,
+            height: CGFloat(strip.height) * scale)
+        CATransaction.commit()
+    }
 
     init(_ sim: Engine) {
         self.sim = sim
@@ -22,6 +36,7 @@ private final class Playground: MTKView, MTKViewDelegate {
         autoResizeDrawable = false
         drawableSize = CGSize(width: 1920, height: 1080)
         preferredFramesPerSecond = 60
+        layer?.addSublayer(readout)
         delegate = self
     }
     required init(coder: NSCoder) { fatalError() }
@@ -105,7 +120,12 @@ private final class Playground: MTKView, MTKViewDelegate {
         }
         sim.render(cb, drawable.texture, camera)
         cb.present(drawable)
-        cb.addCompletedHandler { [slots] _ in slots.signal() }
+        let count = sim.count
+        cb.addCompletedHandler { [weak self, slots] buffer in
+            slots.signal()
+            let ms = (buffer.gpuEndTime - buffer.gpuStartTime) * 1000
+            DispatchQueue.main.async { [weak self] in self?.showTiming(ms, bodies: count) }
+        }
         cb.commit()
     }
 }

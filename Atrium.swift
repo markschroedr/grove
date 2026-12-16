@@ -2,7 +2,6 @@ import simd
 
 let atriumScale: Float = 0.21
 enum Atrium {
-    static let frames = 81 * 30
     static let basinX: Float = 6.28
     static let globeRadius: Float = 0.28
     static var release: [Body] {
@@ -45,97 +44,60 @@ enum Atrium {
         return result
     }
 
-    static func camera(_ time: Float) -> Camera {
-        func cam(_ eye: V, _ target: V, _ lens: Float = 1.9) -> Camera {
-            Camera(from: eye, to: target, lens: lens)
-        }
-        // A low view against the stone shows the air above the falling lights.
-        if time < 8 {
-            let a = smooth(0, 6, time)
-            let eye = V(3.76 + 0.93 * a, 1.83 + 0.085 * a, -3.04 - 1.845 * a)
-            return cam(eye, V(basinX, 1.75 - 0.085 * a, -5), 1.88 + 0.075 * a)
-        }
-        let t = time - 13
-        if t < 0 {
-            let a = smooth(-5, 0, t)
-            return cam(
-                V(5.62 - 3.42 * a, 1.49 + 0.19 * a, 10.77 - 0.98 * a),
-                V(-3.41 + 2.5 * a, 2.65 + 1.37 * a, 5.26 - 9 * a), 1.53)
-        }
-        if t < 7 {
-            let a = smooth(0, 7, t)
-            return cam(
-                V(2.73 - 3.25 * a, 1.41 + 1.46 * a, 11.76 - 8.5 * a),
-                V(-1.05, 2.82 + 2.25 * a, -2.95 - 4.55 * a),
-                1.63)
-        }
-        if t < 13 {
-            let a = smooth(7, 13, t)
-            return cam(
-                V(1.42 - 3.1 * a, 10.06 - 4.9 * a, 9.96 - 13.2 * a),
-                V(-1.55 + 3 * a, 5.25 - 2.1 * a, -3 - 7 * a), 1.74)
-        }
-        if t < 20 {
-            let a = smooth(13, 20, t)
-            return cam(
-                V(-0.20 + 1.69 * a, 1.62 + 1.29 * a, 5.07 + 1.76 * a),
-                V(2.98 - 0.49 * a, 2.24, 5.12 + 2.38 * a), 1.98 + 0.10 * a)
-        }
-        // Leave time after each impact to see the returning wave.
-        if t < 29 {
-            let a = smooth(20, 29, t)
-            return cam(
-                V(-0.72 + 0.83 * a, 1.94 + 0.38 * a, 1.63 - 2.43 * a),
-                V(3.24, 2.14 + 0.35 * cos(1.4 * t), 0.50 * sin(1.67 * t)), 1.54)
-        }
-        if t < 38 {
-            let a = smooth(29, 38, t)
-            return cam(
-                V(1.64 + 0.43 * a, 1.04 + 1.44 * a, -2.61 + 2.22 * a),
-                V(3.24, 1.11 + 1.36 * a, -0.42 + 0.67 * a), 1.76)
-        }
-        if t < 45 {
-            let a = smooth(38, 45, t)
-            return cam(
-                V(4.12 + 1.94 * a, 2.52 + 0.86 * a, -6.84 + 0.29 * a), V(basinX, 1.34, -5), 2.08 + 0.26 * a)
-        }
-        if t < 49 {
-            let a = smooth(45, 49, t)
-            return cam(V(4.42 + 0.27 * a, 1.62 + 0.34 * a, -4.58 - 0.80 * a), V(basinX, 1.69, -5.05), 2.13)
-        }
-        let u = t - 19
-        if u < 36 {
-            let a = smooth(30, 36, u)
-            return cam(
-                V(-2.05 + 3.45 * a, 0.65 + 1.2 * a, 6.6 + 3.47 * a), V(-0.24, 0.27, 4.69 + 0.77 * a), 1.88)
-        }
-        if u < 41 {
-            let a = smooth(36, 41, u)
-            return cam(V(-2.6 + 3.26 * a, 9.42 + 0.68 * a, 2.88 - 1.6 * a), V(-2.1, 9.65, 0), 2.21)
-        }
-        if u < 45 {
-            let a = smooth(41, 45, u)
-            return cam(
-                V(-1.85 + 1.5 * a, 1.52 - 0.58 * a, -0.75 - 1.42 * a),
-                V(-1.33 + 1.4 * a, 1.45 - 0.62 * a, -5.35), 1.76)
-        }
-        let a = smooth(45, 49, u)
-        return cam(V(0.83 - 1.7 * a, 1.31 + 2.55 * a, -5.7 - 5 * a), V(0.18, 1.44 + 1.56 * a, 6.8), 1.66)
-    }
+    static let tour = [
+        // Leave the shadow of the colonnade. Curve inward before descending
+        // to the first group of objects, always travelling down the long axis.
+        Shot(
+            17, V(5.73, 1.52, 10.76), V(3.43, 1.54, 10.88), V(-0.88, 2.38, 11.50), V(-1.09, 1.10, 9.78),
+            V(-2.44, 2.74, 5.5), V(0.58, 1.53, -3.93), 1.68, bend: V(0, 2.52, 0)),
+        Shot(
+            29, V(-1.44, 0.88, 10.39), V(-0.85, 0.41, 9.37), V(0.6, 0.34, 9.04), V(1.47, 0.62, 8.85),
+            V(-0.64, 0.13, 7.53), V(0.76, 0.18, 7.32), 2.24),
+        Shot(
+            41, V(0.85, 1.78, 6.12), V(1.60, 1.97, 6.55), V(1.57, 2.68, 7.41), V(1.12, 2.87, 8.31),
+            V(2.49, 2.14, 7.28), V(2.49, 2.23, 7.62), 2.15),
+        // Move from the wood grain on the pail to its mirrored neighbour.
+        Shot(
+            55, V(-2.12, 0.76, 5.72), V(-1.48, 0.73, 5.92), V(-1.04, 0.73, 6.79), V(-0.63, 0.70, 7.34),
+            V(-1.74, 0.51, 3.8), V(-0.05, 0.29, 4.87), 2.26, bend: V(-0.14, 0.04, 0)),
+        Shot(
+            68, V(1.78, 0.88, 7.61), V(1.26, 1.09, 8.6), V(-1.06, 1.46, 8.61), V(-1.87, 1.80, 7.49),
+            V(0.38, 0.28, 4.76), V(-0.42, 0.3, 4.84), 2.04),
+        // Let each impact read against a stable focal point on the red silk.
+        Shot(
+            83, V(-0.94, 1.72, 2.49), V(-0.16, 1.93, 2.02), V(0.22, 2.43, 0.1), V(0.06, 2.21, -1.24),
+            V(3.24, 2.06, 0.52), V(3.24, 2.32, -0.46), 1.78, bend: V(0, 0.58, 0)),
+        Shot(
+            94, V(1.46, 1.10, -2.16), V(1.98, 1.34, -1.69), V(2.12, 2.31, -0.62), V(1.58, 2.78, 0.37),
+            V(3.24, 1.37, -0.52), V(3.24, 2.56, 0.29), 2.02),
+        // Round the rim to see the rising air first against the pierced metal,
+        // then against the door. Hold a low sight line across the globes.
+        Shot(
+            108, V(4.09, 1.69, -3.12), V(4.16, 1.65, -4.16), V(4.75, 2.16, -5.43), V(4.87, 2.54, -6.14),
+            V(6.28, 1.79, -4.81), V(6.28, 1.51, -5.03), 2.01),
+        Shot(
+            120, V(5.62, 3.51, -6.73), V(5.13, 3.34, -6.99), V(4.28, 2.82, -6.61), V(3.91, 2.31, -5.52),
+            V(6.28, 1.40, -5.14), V(6.28, 1.27, -4.75), 2.08),
+        Shot(
+            132, V(-2.78, 9.36, 2.91), V(-2.19, 9.5, 2.34), V(-0.74, 9.97, 1.79), V(0.27, 10.17, 1.05),
+            V(-2.39, 9.64, 0), V(-1.72, 9.64, 0), 2.36),
+        Shot(
+            145, V(-1.74, 1.35, -1.06), V(-1.27, 0.69, -1.57), V(0.45, 0.91, -2.25), V(1.50, 1.73, -2.84),
+            V(-1.61, 0.39, -4.71), V(-0.17, 0.62, -5.64), 1.92),
+        Shot(
+            158, V(1.56, 2.58, -9.41), V(1.21, 4.12, -10.51), V(-1.13, 8.65, -8.32), V(-1.84, 10.50, -5.06),
+            V(-0.43, 1.92, 5.8), V(0.12, 2.61, 4.21), 1.71),
+    ]
+
     static func toss(_ frame: Int) -> ThrowKind? {
+        // Cue time in the 30 Hz edit, not a physics tick or a render frame.
         switch frame {
-        case 34 * 30, 39 * 30, 44 * 30: return .metal
-        case 36 * 30 + 15, 41 * 30, 47 * 30: return .jade
-        case 49 * 30: return .glassRing
-        case 54 * 30: return .crystal
-        case 56 * 30: return .metal
-        case 974 + 960, 1005 + 960: return .metal
-        case 1030 + 960: return .jade
-        case 1154 + 960: return .metal
-        case 1183 + 960: return .jade
-        case 1239 + 960: return .pail
-        case 1266 + 960, 1280 + 960: return .mirrorCube
-        case 1306 + 960: return .metal
+        case 56 * 30, 60 * 30, 70 * 30, 78 * 30, 88 * 30, 115 * 30, 135 * 30: return .metal
+        case 58 * 30 + 12, 73 * 30, 81 * 30, 85 * 30, 127 * 30, 137 * 30: return .jade
+        case 63 * 30, 92 * 30, 124 * 30: return .glassRing
+        case 66 * 30, 110 * 30, 118 * 30: return .crystal
+        case 139 * 30, 143 * 30: return .pail
+        case 141 * 30, 141 * 30 + 13: return .mirrorCube
         default: return nil
         }
     }

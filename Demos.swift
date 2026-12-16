@@ -95,38 +95,30 @@ enum Demo: String {
         return bodies
     }
 
-    func camera(_ t: Float) -> Camera {
+    var tour: [Shot] {
         switch self {
-        case .atrium: return Atrium.camera(t)
-        case .rain: return Rain.camera(t)
+        case .atrium: return Atrium.tour
+        case .rain: return Rain.tour
         case .breakshot:
-            let a = smooth(1.35, 6.6, t)
-            let b = smooth(6.6, 13.4, t)
-            let angle = 1.38 * a - 2.8 * b
-            let eye = V(sin(angle) * 14, 7.65 + a * 7.81 - b * 7.9, 3 + cos(angle) * 14)
-            return Camera(
-                from: eye, to: V(4 * sin(1.45 * t) * a, 5.85 - 0.31 * a, 4.2 + 2.25 * sin(t) * a),
-                lens: 1.88)
+            return [
+                Shot(
+                    15, V(-2.8, 7.56, 16.9), V(3.43, 7.13, 18.42), V(15.09, 13.43, 10.43),
+                    V(13.45, 12.72, 0.42),
+                    V(0, 5.25, 4.91), V(-1.28, 5.05, 2), 1.85)
+            ]
         case .vortex:
-            let a = smooth(0, 6.4, t)
-            let b = smooth(6.4, 10.1, t)
-            let c = smooth(9.8, 13, t)
-            let r = 15 - 12 * a + 12 * b - 6 * smooth(13, 15, t)
-            let angle = 5.21 * smooth(0, 10, t) + 1.07 * c
-            let eye = V(sin(angle) * r, 17.1 + 6 * a - 7.7 * b - 13 * c, 5 + cos(angle) * r)
-            let target = V(
-                4.5 * sin(angle + 1.7) * (1 - c), 7.3 - 5.8 * c, 5 + 4.5 * cos(angle + 1.7) * (1 - c))
-            return Camera(from: eye, to: target, lens: 1.63)
+            return [
+                Shot(
+                    15, V(1.63, 16.97, 19.41), V(15.84, 20.72, 15.18), V(13.41, 26.2, 0.01),
+                    V(6.11, 21.64, -3.49),
+                    V(0, 8.2, 5.94), V(0, 6.12, 5), 1.66)
+            ]
         case .steps:
-            let a = smooth(0, 4.5, t)
-            let b = smooth(4.5, 10, t)
-            let c = smooth(10, 15, t)
-            let eye = V(
-                10 - 16 * a + 13 * b - 10 * c, 20 - 16.5 * a + 8 * b - 9 * c, 2 + 9 * a - 2 * b + 2 * c)
-            return Camera(
-                from: eye,
-                to: V(1.8 * sin(t), 14 - 12 * a + 2.1 * b - 2.4 * c, -11 + 11 * a - 3 * b + 4 * c),
-                lens: 1.82)
+            return [
+                Shot(
+                    15, V(9.26, 20, 14), V(-9.57, 18, 14.01), V(-11.52, 6, 9.54), V(-6.07, 3.54, 10.25),
+                    V(0, 13, -12.78), V(0, 1.55, -0.83), 1.85, bend: V(0, -6, 2))
+            ]
         }
     }
 
