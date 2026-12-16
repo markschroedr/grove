@@ -1,41 +1,58 @@
-// A damped membrane about a pleated equilibrium. The rod pins row zero.
-// Displacement is normal to the curtain, with geometric lift at the hem.
+// Displacements from a pleated hanging equilibrium, in metres. The rod
+// pins row zero; the sides and hem move freely. A weaker diagonal weave
+// lets the cloth shear. Creases carry less tension near the hem.
+struct Node { float4 offset, velocity; };
 kernel void billow(constant uint4 &info [[buffer(0)]],device const float4 *rest [[buffer(1)]],
-                   device const float2 *before [[buffer(2)]],device float2 *after [[buffer(3)]],
+                   device const Node *before [[buffer(2)]],device Node *after [[buffer(3)]],
                    device const Contact *hits [[buffer(4)]],device const uint *fabric [[buffer(5)]],
                    uint i [[thread_position_in_grid]]) {
-    uint n=info.x, x=i%n, y=(i/n)%n;
-    if(y==0) {after[i]=0;return;}
+    int n=int(info.x),x=int(i)%n,y=(int(i)/n)%n;
+    if(!y) {after[i]=Node{};return;}
     float4 p=rest[i];
-    float2 s=before[i];
-    float curve=before[x==0?i:i-1].x+before[x+1==n?i:i+1].x+
-                before[i-n].x+before[y+1==n?i:i+n].x-4*s.x;
-    float t=float(info.z)/120;
-    float wind=0.07f*sin(2.4f*t+p.z*1.3f)+0.026f*sin(p.y+5*t-p.z*2);
-    float v=s.y*0.982f+curve*0.16f+(wind*p.w-s.x)*0.0048f;
-    float3 pos=p.xyz+float3(s.x,s.x*s.x*0.25f,0);
-    // Only the constraints that actually touched fabric can move a node.
+    float dt=as_type<float>(info.y),t=float(info.z)*dt;
+    float3 d=before[i].offset.xyz, v=before[i].velocity.xyz;
+    float3 pos=p.xyz+d;
+    float3 force=0;
+    for(int row=-1; row<=1; row++) for(int col=-1; col<=1; col++) {
+        if((!row && !col) || x+col<0 || x+col>=n || y+row>=n) continue;
+        int j=int(i)+row*n+col;
+        float3 edge=rest[j].xyz-p.xyz;
+        float3 delta=before[j].offset.xyz-d;
+        float3 line=edge+delta;
+        float strain=1-length(edge)*rsqrt(max(1e-8f,dot(line,line)));
+        float stiffness=(row && col) ? 540.0f : (row ? 3180.0f : 1670.0f);
+        force+=stiffness*max(strain,-0.23f)*line;
+        if(!row || !col) {
+            force+=delta*(570-310*p.w)+5*(before[j].velocity.xyz-v);
+        }
+    }
+    float gust=sin(1.95f*t+1.6f*p.z+0.38f*p.y)+0.4f*sin(3.2f*t+2.7f*p.y-2.0f*p.z);
+    float3 draft=float3(1.9f*gust,0.12f*gust,0.76f*sin(1.3f*t+1.8f*p.y+p.x));
+    force+=draft*p.w-d*float3(8,21,11)-v*1.72f;
+    v+=dt*force;
     for(uint k=0;k<fabric[0];k++) {
         Contact c=hits[fabric[1+k]];
         float3 r=c.point.xyz-pos;
-        float w=saturate(1-dot(r,r)*3.1f);
-        v-=c.impulse.x*w*w*0.013f;
+        float w=saturate(1-dot(r,r)*4.6f);
+        v-=c.impulse.xyz*float3(1.42,0.73,1.04)*w*w;
     }
-    v=clamp(v,-0.085f,0.085f);
-    float bound=min(0.94f,4.0f*p.w);
-    float d=clamp(s.x+v,-bound,bound);
-    after[i]=float2(d,d-s.x);
+    v*=min(1.0f,10.0f/max(1e-6f,length(v)));
+    // Keep the entire swept panel inside the static search envelope.
+    float3 limit=min(float3(1.15,0.43,0.37),float3(4.0f*p.w));
+    float3 next=clamp(d+dt*v,-limit,limit);
+    next.y=max(next.y,0.015f-p.y);
+    after[i].offset=float4(next,0);
+    after[i].velocity=float4((next-d)/dt,0);
 }
 
 kernel void weave(constant uint4 &info [[buffer(0)]],device const float4 *rest [[buffer(1)]],
-                  device const float2 *motion [[buffer(3)]],device float4 *vertices [[buffer(6)]],
+                  device const Node *motion [[buffer(3)]],device float4 *vertices [[buffer(6)]],
                   device const uint *offset [[buffer(7)]],uint i [[thread_position_in_grid]]) {
     uint n=info.x, cells=(n-1)*(n-1);
     uint k=(i/cells)*n*n+((i%cells)/(n-1))*n+i%(n-1);
     uint corner[6]={0,1,n+1,0,n+1,n};
     for(uint j=0;j<6;j++) {
         uint at=k+corner[j];
-        float d=motion[at].x;
-        vertices[offset[1]+6*i+j].xyz=rest[at].xyz+float3(d,d*d*0.25f,0);
+        vertices[offset[1]+6*i+j].xyz=rest[at].xyz+motion[at].offset.xyz;
     }
 }

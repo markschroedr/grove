@@ -48,10 +48,13 @@ struct Curtains {
                 let dye = 1 + i * Int(s)
                 let anchor = V(s * 3.24, 4.86, 5 * Float(i))
                 let panel: (Float, Float) -> V = { u, v in
-                    let a = tau * (u * 8 + 0.07 * sin(13 * u + v * 3) + 0.07 * v)
-                    let fold = (0.083 + v * 0.055) * cos(a) + 0.024 * sin(a * 2 + v)
-                    let depth = fold + 0.07 * v * sin(14 * u + 1.2 * v)
-                    let drape = 4.72 * v + 0.027 * sin(a) * v + 0.036 * sin(u * Float.pi)
+                    let bias = sin(11 * u + 3.7 * v) + 0.54 * sin(26 * u - 4.6 * v)
+                    let a = tau * (u * 7.5 + 0.096 * bias + 0.13 * v)
+                    let fold = (0.08 + 0.04 * v + 0.031 * sin(18 * u + v)) * cos(a)
+                    let depth =
+                        fold + 0.016 * sin(2 * a + v) + 0.108 * v * bias + 0.025 * v * sin(29 * u + 9 * v)
+                    let drape =
+                        4.69 * v + 0.036 * sin(a) * v + 0.092 * sin(u * Float.pi) * v + 0.023 * v * bias
                     return anchor + V(depth * s, -drape, (u - 0.5) * (4.02 + 0.22 * v))
                 }
                 mesh.textile(side, side, dye, panel)
@@ -86,7 +89,7 @@ final class Drapery {
         shape = structure
         nodes = device.buffer(cloth.rest)
         state = device.makeBuffer(
-            length: count * 2 * MemoryLayout<SIMD2<Float>>.stride, options: .storageModeShared)!
+            length: count * 4 * MemoryLayout<F>.stride, options: .storageModeShared)!
         move = try device.makeComputePipelineState(function: library.makeFunction(name: "billow")!)
         weave = try device.makeComputePipelineState(function: library.makeFunction(name: "weave")!)
         scratch = device.makeBuffer(
@@ -102,7 +105,7 @@ final class Drapery {
         let e = cb.makeComputeCommandEncoder()!
         let bytes = state.length / 2
         let dest = Int(tick & 1) * bytes
-        var info = SIMD4<UInt32>(UInt32(side), 0, tick, 0)
+        var info = SIMD4<UInt32>(UInt32(side), engine.params.dt.bitPattern, tick, 0)
         e.setBytes(&info, length: 16, index: 0)
         e.setBuffer(nodes, offset: 0, index: 1)
         e.setBuffer(state, offset: bytes - dest, index: 2)

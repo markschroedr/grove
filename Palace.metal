@@ -49,21 +49,30 @@ void palaceSurface(device const float4 *v,float2 bary, uint triangle, float3 pos
         float2 uv=warp(v[0].w)*(1-bary.x-bary.y)+warp(v[1].w)*bary.x+warp(v[2].w)*bary.y;
         uint dye=uint(-v[0].w)>>20;
         if(banner && detailed) {
-            // The sides of the pleats curve continuously across adjacent cells.
-            uint col=(triangle/2)%64;
+            // Interpolate the normals of the four adjacent quads, in both
+            // directions. Do not smooth across a free edge into another panel.
+            int k=int(triangle/2), col=k%64, row=(k/64)%64;
             device const float4 *cell=v-3*(triangle%2);
-            float3 a=normal(cell),b=normal(cell+3);
-            float3 left=col==0?b:normal(cell-6), right=col==63?a:normal(cell+9);
-            float f=(triangle&1)?bary.x:bary.x+bary.y;
-            n=normalize(a+b+2*mix(left,right,f));
+            float2 f=(triangle&1)?float2(bary.x,bary.x+bary.y):float2(bary.x+bary.y,bary.y);
+            int dx=f.x>0.5f ? 1 : -1, dy=f.y>0.5f ? 1 : -1;
+            dx=clamp(col+dx,0,63)-col;
+            dy=(clamp(row+dy,0,63)-row)*64;
+            float2 w=abs(f-0.5f);
+            float3 smoothN=0;
+            for(int j=0;j<2;j++) for(int i=0;i<2;i++) {
+                device const float4 *q=cell+6*(i*dx+j*dy);
+                smoothN+=(normal(q)+normal(q+3))*(i?w.x:1-w.x)*(j?w.y:1-w.y);
+            }
+            n=normalize(smoothN);
         }
-        float3 silk=dye==1?float3(0.009,0.031,0.19):(dye==2?float3(0.37,0.009,0.012):float3(0.008,0.123,0.035));
-        float gold=brocade(uv,banner,min(0.024f,0.002f+depth*0.001f));
-        float weave=sin(uv.y*2900)*sin(uv.x*1830)*saturate(1-depth*0.23f);
-        base=mix(silk,float3(0.84,0.449,0.087),gold)*(0.88f+0.21f*noise(uv*110)+0.115f*weave);
-        metal=gold*0.54f;
-        rough=0.7f-0.38f*gold;
-        if(detailed) n=normalize(n+float3(0,0.036f*weave,0.06f*(noise(uv*83)-0.5f)));
+        float3 silk=dye==1?float3(0.012,0.032,0.177):(dye==2?float3(0.33,0.009,0.017):float3(0.012,0.106,0.039));
+        float gold=brocade(uv,banner,min(0.021f,0.001f+depth*0.0007f));
+        float weave=sin(uv.y*2360)*sin(uv.x*1930)*(1-smoothstep(0.85f,2.1f,depth));
+        float nap=0.85f+0.13f*noise(uv*float2(53,19))+0.09f*noise(uv*143)+0.076f*weave;
+        base=mix(silk,float3(0.67,0.325,0.071),gold)*nap;
+        metal=gold*0.47f;
+        rough=0.83f-0.39f*gold;
+        if(detailed) n=normalize(n+float3(0,0.022f*weave,0.036f*(noise(uv*83)-0.5f)));
         return;
     }
     if(base.r>2) {

@@ -57,9 +57,9 @@ private func scenery(_ jungle: Jungle) -> [Region] {
             for k in stride(from: 0, to: v.count, by: length) {
                 var r = Region(v[k..<(k + length)])
                 // Enclose the complete range allowed by Drapery.metal.
-                r.lo.x -= 0.95
-                r.hi.x += 0.95
-                r.hi.y += 0.24
+                let travel = F(1.16, 0.44, 0.38, 0)
+                r.lo -= travel
+                r.hi += travel
                 leaves.append(r.placed(ins))
             }
         } else {

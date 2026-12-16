@@ -294,8 +294,20 @@ struct Instance {
         item.mask = 0
         return item
     }
-    // Light can cross glass. Picking, primary and contact rays see both masks.
-    static func rigid(_ mesh: Int, _ body: Body, _ id: Int, court: Bool) -> Instance {
+    // Opaque 1, transmissive 2, luminous 4. Court scenes put all emitters first.
+    static func mask(_ id: Int, _ body: Body, _ demo: Demo?) -> UInt32 {
+        switch demo {
+        case .atrium:
+            if body.shape == 4 { return 4 }
+            return id == 14 || id == 19 ? 2 : 1
+        case .rain:
+            if id < 5 { return 4 }
+            return id == 9 || id == 14 ? 2 : 1
+        default:
+            return id == 2 || id % 10 == 0 ? 2 : 1
+        }
+    }
+    static func rigid(_ mesh: Int, _ body: Body, _ id: Int, _ demo: Demo?) -> Instance {
         var item = Instance(mesh + body.shape, body.xyz)
         let q = simd_quatf(vector: body.orientation)
         let x = q.act(V(1, 0, 0))
@@ -304,7 +316,7 @@ struct Instance {
         item.a = F(x, y.x)
         item.b = F(y.y, y.z, z.x, z.y)
         item.c.x = z.z
-        item.mask = court ? Atrium.mask(id) : ((id == 2 || id % 10 == 0) ? 2 : 1)
+        item.mask = mask(id, body, demo)
         return item
     }
     init(_ index: Int, _ p: V = .zero, _ size: Float = 1, _ angle: Float = 0) {
@@ -317,12 +329,14 @@ struct Instance {
     }
 }
 struct Jungle {
+    let demo: Demo?
     let meshes: [Mesh]
     var curtains: Curtains?
     var joints = [Joint]()
     var rigidCount = 2
     var instances = [Instance(0)]
     init(count: Int, detail: Int, demo: Demo? = nil) {
+        self.demo = demo
         if demo == .atrium || demo == .rain {
             if demo == .rain { joints = Rain.joints }
             let fabric = Curtains()
@@ -330,12 +344,18 @@ struct Jungle {
             instances.append(Instance(1))
             var cube = Mesh()
             cube.block(.zero, V(repeating: 1), V(repeating: 0.9))
-            let rigid = [hoop(detail), sphere(), cube, Mesh.pail()].map { src in
+            var rigid = [hoop(detail), sphere(), cube, Mesh.pail()].map { src in
                 var m = src
                 for i in m.vertices.indices {
                     m.vertices[i] *= F(atriumScale, atriumScale, atriumScale, 1)
                 }
                 return m
+            }
+            if demo == .atrium {
+                var globe = sphere()
+                let r = Atrium.globeRadius
+                for i in globe.vertices.indices { globe.vertices[i] *= F(r, r, r, 1) }
+                rigid.append(globe)
             }
             rigidCount = rigid.count
             meshes = [.palace(), fabric.mesh] + rigid

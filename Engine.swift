@@ -70,10 +70,12 @@ final class Engine {
     let worldDesc: MTLInstanceAccelerationStructureDescriptor
     let scratch: MTLBuffer
     let trace, solve, advance, draw, bounce, mist, resolve, grab: MTLComputePipelineState
+    let heat: MTLComputePipelineState?
     var light: Lighting?
     var spotlight = false
     var cloth: Drapery?
     let bodyScale: Float
+    let demo: Demo?
     let pick, counts: MTLBuffer
     let lanes = MTLSize(width: 128, height: 1, depth: 1)
     let windows: Windows
@@ -91,13 +93,22 @@ final class Engine {
         device = d
         let q = d.makeCommandQueue()!
         queue = q
+        demo = jungle.demo
         let court = jungle.curtains != nil
         bodyScale = court ? atriumScale : 1
         let files =
             ["Grove.metal", "Windows.metal"] + (court ? ["Drapery.metal", "Palace.metal"] : []) + [
                 "Light.metal"
             ]
-        let header = "#define COURT \(court ? 1:0)\n#define BODY_SCALE \(bodyScale)f\n"
+        let emitters = release.indices.prefix { Instance.mask($0, release[$0], jungle.demo) == 4 }.count
+        let radius = jungle.demo == .atrium ? Atrium.globeRadius : bodyScale
+        let header = """
+            #define COURT \(court ? 1:0)
+            #define BODY_SCALE \(bodyScale)f
+            #define GLOBE_RADIUS \(radius)f
+            #define LIGHT_COUNT \(emitters)
+
+            """
         let source = try files.map { try String(contentsOfFile: $0, encoding: .utf8) }.joined(
             separator: "\n")
         let library = try d.makeLibrary(source: header + source, options: nil)
@@ -107,6 +118,7 @@ final class Engine {
         trace = try pipeline("contacts")
         solve = try pipeline("solve")
         advance = try pipeline("advance")
+        heat = court ? try pipeline("heat") : nil
         draw = try pipeline("draw")
         bounce = try pipeline("bounce")
         mist = try pipeline("mist")
@@ -128,7 +140,7 @@ final class Engine {
         params = Parameters(count: UInt32(release.count), grid: UInt32(grid))
         let index = jungle.meshes.count - kinds
         mesh = index
-        var inst = release.enumerated().map { Instance.rigid(index, $0.element, $0.offset, court: court) }
+        var inst = release.enumerated().map { Instance.rigid(index, $0.element, $0.offset, jungle.demo) }
         inst += Array(repeating: Instance.hidden(index), count: extra)
         // One hierarchy for every ray. Only the leading instances move.
         instances = d.buffer(inst + jungle.instances)
@@ -195,7 +207,7 @@ final class Engine {
             e.setAccelerationStructure(blas[index + shape], bufferIndex: 0)
             e.setBuffer(probes, offset: shape * 12 * grid * grid * 32, index: 1)
             var local = params
-            local.extent = [1.48, 1.01, 1.01, 3.8][shape] * bodyScale
+            local.extent = shape == 4 ? radius * 1.01 : [1.48, 1.01, 1.01, 3.8][shape] * bodyScale
             e.setBytes(&local, length: 16, index: 2)
             e.dispatch(shapeSampler, grid * grid * 6)
         }
@@ -236,7 +248,7 @@ final class Engine {
         light?.number = 0
         let out = instances.contents().assumingMemoryBound(to: Instance.self)
         for i in state.indices {
-            out[i] = Instance.rigid(mesh, state[i], i, court: cloth != nil)
+            out[i] = Instance.rigid(mesh, state[i], i, demo)
         }
         for i in count..<capacity { out[i] = Instance.hidden(mesh) }
         let cb = queue.makeCommandBuffer()!

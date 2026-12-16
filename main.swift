@@ -99,7 +99,7 @@ func movie(_ frames: Int) {
             let camera: Camera
             if let demo {
                 camera = demo.camera(t)
-                engine.spotlight = demo == .atrium && (23..<30).contains(t)
+                engine.spotlight = demo == .atrium && (36..<42).contains(t)
                 if !frozen, let kind = demo.toss(at: frame) { engine.toss(cb, camera, kind) }
             } else if forest {
                 let a = smooth(0, 6, t)

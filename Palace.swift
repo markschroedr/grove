@@ -163,18 +163,24 @@ extension Mesh {
         lathe(
             p,
             [
-                (0.07, -0.21), (0.24, -0.14), (0.34, -0.03), (0.37, 0.05), (0.38, 0.11), (0.33, 0.10),
-                (0.30, -0.012), (0.22, -0.085), (0.01, -0.13),
-            ], iron, 48)
-        for h: Float in [-0.055, 0.055, 0.106] {
-            link(p + up * h, X * (h < 0 ? 0.32 : 0.374), Z * (h < 0 ? 0.32 : 0.374), 0.015, bronze, 36)
+                (0.01, -0.29), (0.17, -0.27), (0.32, -0.20), (0.45, -0.09), (0.52, 0.045),
+                (0.56, 0.115), (0.56, 0.15), (0.50, 0.15), (0.465, 0.055), (0.40, -0.07),
+                (0.29, -0.145), (0.005, -0.18),
+            ], iron, 64)
+        for (r, h): (Float, Float) in [(0.32, -0.196), (0.52, 0.036), (0.55, 0.106), (0.565, 0.148)] {
+            link(p + up * h, X * r, Z * r, 0.016, bronze, 64)
+        }
+        for i in 0..<36 {
+            let a = tau * Float(i) / 36
+            let out = V(cos(a), 0, sin(a))
+            oval(p + out * 0.54 + up * 0.074, cross(up, out) * 0.024, up * 0.023, out * 0.021, gilt, 8)
         }
         for j in 0..<3 {
             let t = Float(j) * tau / 3
             let out = V(cos(t), 0, sin(t))
             let tangent = cross(up, out)
-            link(p + out * 0.41 + up * 0.048, out * 0.095, up * 0.096, 0.023, iron)
-            let a = p + out * 0.424 + up * 0.144
+            link(p + out * 0.59 + up * 0.058, out * 0.137, up * 0.136, 0.028, iron)
+            let a = p + out * 0.60 + up * 0.194
             let b = p + up * 1.79
             let d = unit(b - a)
             for i in 0..<28 {
@@ -184,6 +190,26 @@ extension Mesh {
         }
         log(p + up * 1.78, p + up * 3.48, 0.018, 0.015, iron, 8)
         lathe(p, [(0.01, 1.66), (0.11, 1.75), (0.09, 1.83), (0.03, 1.97)], bronze)
+    }
+
+    // Pierced metalwork against lit stone. The fine silhouettes make the
+    // refractive wake visible, even with the camera at rest.
+    private mutating func wallRose(_ p: V) {
+        for r: Float in [0.225, 0.295, 0.81, 0.93, 1.01] {
+            link(p, up * r, Z * r, r == 0.93 ? 0.031 : 0.016, iron, 72)
+        }
+        for i in 0..<16 {
+            let a = tau * Float(i) / 16
+            let ray = up * cos(a) + Z * sin(a)
+            let side = cross(X, ray)
+            let mid = p + ray * 0.55
+            link(mid, ray * 0.269, side * 0.091, 0.016, bronze, 24)
+            link(p + ray * 0.866, ray * 0.053, side * 0.078, 0.013, iron)
+            oval(mid - X * 0.022, side * 0.032, ray * 0.117, X * 0.023, gilt, 24)
+            log(p + ray * 0.93, p + ray * 1.012, 0.013, 0.019, bronze)
+        }
+        oval(p, up * 0.214, Z * 0.214, X * 0.088, bronze, 72)
+        oval(p - X * 0.073, up * 0.088, Z * 0.088, X * 0.046, gilt, 48)
     }
 
     // Carved mask with a radial mane on the blind ends of the court.
@@ -268,6 +294,7 @@ extension Mesh {
     static func palace() -> Mesh {
         var m = Mesh()
         var rng = Seed()
+        m.wallRose(V(7.668, 2.26, -5))
         m.block(-up * 0.2, V(9, 0.2, 14), ashlar)
         m.log(V(-3.64, 9.76, 0), V(-0.86, 9.76, 0), 0.055, 0.055, bronze, 20)
         m.log(V(-3.67, 9.76, 0), V(-3.38, 9.76, 0), 0.22, 0.16, iron, 24)
@@ -368,16 +395,18 @@ extension Mesh {
                     m.block(p + up * 1.55 + Z * (0.66 * f) - X * (s * 0.33), V(0.073, 0.86, 0.072), ivory)
                     m.block(p + up * (1.55 + 0.815 * f) - X * (s * 0.33), V(0.101, 0.069, 0.77), ivory)
                 }
-                let q = V(6.6 * s, 0, Float(5 * i))
+                let q = V(Atrium.basinX * s, 0, Float(5 * i))
                 m.lathe(
                     q,
                     [
-                        (0.8, 0), (0.8, 0.12), (0.71, 0.18), (0.65, 0.6), (0.94, 1.05), (1.05, 1.11),
-                        (1, 1.29), (0.86, 1.29), (0.71, 1), (0.47, 0.78),
+                        (0.96, 0), (0.96, 0.12), (0.875, 0.18), (0.795, 0.51), (0.84, 0.61),
+                        (1.17, 0.98), (1.30, 1.09), (1.30, 1.28), (1.27, 1.33), (1.135, 1.33),
                     ], ashlar, 8)
-                m.log(q + up * 0.74, q + up * 0.78, 0.55, 0.54, ashlar, 8)
-                for h: Float in [0.18, 0.52, 1.115, 1.285] {
-                    let r: Float = h < 0.6 ? 0.71 : 1.05
+                m.lathe(
+                    q, [(1.135, 1.33), (1.09, 1.29), (1.04, 1.0), (0.92, 0.8), (0.8, 0.75)], porphyry, 8)
+                m.log(q + up * 0.69, q + up * 0.75, 0.89, 0.87, porphyry, 8)
+                for h: Float in [0.18, 0.52, 1.095, 1.285] {
+                    let r: Float = h < 0.6 ? 0.875 : 1.30
                     m.lathe(
                         q,
                         [
@@ -389,9 +418,10 @@ extension Mesh {
                     let a = tau * (Float(j) + 0.5) / 8
                     let n = V(cos(a), 0, sin(a))
                     let side = cross(up, n)
-                    let v = q + n * 0.945 + up * 1.196
-                    for k in -3...3 {
-                        m.link(v + side * (Float(k) * 0.108), side * 0.049, up * 0.049, 0.012, bronze, 10)
+                    let v = q + n * 1.204 + up * 1.19
+                    m.log(v - side * 0.48 - up * 0.067, v + side * 0.48 - up * 0.067, 0.014, 0.014, bronze)
+                    for k in -4...4 {
+                        m.link(v + side * (Float(k) * 0.108), side * 0.052, up * 0.052, 0.012, gilt, 10)
                     }
                 }
             }

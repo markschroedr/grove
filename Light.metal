@@ -4,6 +4,7 @@ struct Frame {
     Camera camera, previous;
     float2 jitter, priorJitter;
     uint number, sphereMesh, spotlight;
+    float time;
 };
 #if COURT
 constant float3 sun=float3(-0.136156,0.844161,-0.518754);
@@ -47,7 +48,7 @@ struct Surface {
     float3 pos, n, base;
     float distance, metal, rough, leaf;
     bool glass;
-    bool luminous;
+    bool luminous, cloth;
     uint object;  // 0 for scenery, otherwise 1-based rigid body index
 };
 struct Scene {
@@ -83,12 +84,22 @@ struct Scene {
         s.rough=0.82;
         if(rigid) {
             float3 p=s.pos-float3(ins.p);
-            if(ins.mesh==sphereMesh) {
+            if(ins.mesh==sphereMesh || ins.mask==4) {
                 s.n=normalize(p);
                 uint kind=h.instance_id%3;
                 s.base=kind==1 ? float3(0.97,0.57,0.17) : (kind==2 ? float3(0.89,0.92,0.95) : float3(0.73,0.28,0.14));
                 s.metal=1; s.rough=0.065;
                 s.luminous=ins.mask==4;
+                if(s.luminous) {
+                    // Variation belongs to the rotating surface, not the camera.
+                    float3 local=transpose(ins.matrix())*p/GLOBE_RADIUS;
+                    float3 w=local*local;
+                    float fleck=dot(w,float3(noise(local.yz*6),noise(local.xz*6),noise(local.xy*6)));
+                    fleck+=0.24f*noise((local.xy+local.z*0.52f)*24);
+                    float mu=saturate(-dot(s.n,r.direction));
+                    float hot=saturate(0.11f+0.64f*mu+0.32f*(fleck-0.5f));
+                    s.base=mix(float3(1.95,0.266,0.012),float3(13.6,4.55,0.59),hot*hot);
+                }
             } else if(ins.mesh==sphereMesh+1) {
                 s.metal=1; s.rough=0.07;
             } else if(ins.mesh==sphereMesh+2) {
@@ -128,6 +139,7 @@ struct Scene {
             }
         #if COURT
         } else {
+            s.cloth=v[0].w<0;
             palaceSurface(v,h.triangle_barycentric_coord,h.primitive_id,s.pos,ins.mesh==1,detailed,s.distance,s.base,s.n,s.metal,s.rough);
         #else
         } else if(s.base.g>s.base.r*1.35f) {
@@ -174,7 +186,7 @@ float3 fresnel(Surface s,float v) {
     return f+(1-f)*square(square(t))*t;
 }
 float3 sunlight(thread const Scene &scene,Surface s,float3 view,float3 l) {
-    if(s.luminous) return float3(21,8.2,1.35);
+    if(s.luminous) return s.base;
     float nl=dot(s.n,l);
     float transmitted=s.leaf*max(0.0f,-nl);
     if(nl<=0 && transmitted<=0) return 0;
@@ -239,6 +251,7 @@ float3 specularPath(thread const Scene &scene, Surface s, float3 d, float2 xi, b
         s=scene.trace(ray(start,d,0.002f,500.0f),false);
         if(!s.distance) return radiance+energy*sky(d);
         float3 incoming=sunlight(scene,s,-d,sun);
+        if(s.luminous) return radiance+energy*incoming;
         bool follow=(s.metal>0.8f || s.glass) && i==0;
         if(!follow) incoming+=s.glass ? 0.36f*sky(d):environment(s);
         radiance+=energy*haze(incoming,s.distance,d,s.pos.y);
@@ -267,21 +280,41 @@ kernel void draw(instance_acceleration_structure world [[buffer(0)]],
         c=sunlight(scene,s,-d,l);
         #if COURT
         if(!s.luminous) {
-            // The first five bodies are luminous glass globes.
-            float irradiance=0;
-            for(int j=0;j<5;j++) {
+            // Projected solid angle of a sphere, with a rotating sample on its
+            // apparent disc for penumbrae. Stop just short of the near surface
+            // so neighbouring globes can occlude the light but it cannot occlude itself.
+            float3 localLight=0;
+            for(int j=0;j<LIGHT_COUNT;j++) {
                 float3 toward=float3(instances[j].p)-s.pos;
                 float r2=dot(toward,toward);
-                float nl=saturate(dot(s.n,toward)*rsqrt(max(0.0001f,r2)));
-                if(r2<18 && nl>0) {
-                    Tracer shadow; shadow.assume_geometry_type(geometry_type::triangle);
-                    shadow.accept_any_intersection(true);
-                    ray segment(s.pos,normalize(toward),0.003f,sqrt(r2));
-                    if(shadow.intersect(segment,world,1u).type==intersection_type::none)
-                        irradiance+=nl*(1-r2/18)/(0.14f+r2);
+                if(r2>32 || dot(s.n,toward)<-GLOBE_RADIUS) continue;
+                float dist=sqrt(r2);
+                float3 axis=toward/dist;
+                float3 side=normalize(cross(axis,abs(axis.y)<0.9f?float3(0,1,0):float3(0,0,1)));
+                float a=6.283185f*xi.x+j*2.39996f;
+                float3 disk=(side*cos(a)+cross(axis,side)*sin(a))*sqrt(fract(xi.y+j*0.618034f));
+                float3 l=normalize(toward+disk*GLOBE_RADIUS);
+                float nl=saturate(dot(s.n,l));
+                if(!nl) continue;
+                Tracer shadow; shadow.assume_geometry_type(geometry_type::triangle);
+                shadow.accept_any_intersection(true);
+                float along=dot(l,toward);
+                float stop=along-sqrt(max(0.0f,square(GLOBE_RADIUS)-length_squared(toward-along*l)));
+                if(stop>0.004f && shadow.intersect(ray(s.pos,l,0.0015f,stop-0.0015f),world,5u).type!=intersection_type::none) continue;
+                float coverage=saturate(square(GLOBE_RADIUS)/r2)*(1-smoothstep(18.0f,32.0f,r2));
+                float3 energy=coverage*nl*float3(7.85,2.18,0.235);
+                localLight+=energy*s.base*(1-s.metal);
+                if(s.rough>0.15f) {
+                    float spec=saturate(dot(s.n,normalize(l-d)));
+                    float power=clamp(2/max(0.003f,square(square(s.rough))+coverage)-2,2.0f,180.0f);
+                    localLight+=energy*fresnel(s,-dot(s.n,d))*powr(spec,power)*(power+2)*0.125f;
                 }
             }
-            c+=s.base*float3(0.95,0.35,0.068)*irradiance;
+            c+=localLight;
+            if(s.cloth) {
+                float rim=1-saturate(-dot(s.n,d));
+                c+=sqrt(s.base)*square(rim)*(0.043f+0.07f*saturate(s.n.y));
+            }
             float skyFill=saturate(1.0f-abs(s.pos.x)/7.6f);
             c+=s.base*(1-s.metal)*mix(float3(0.012,0.008,0.007),float3(0.043,0.048,0.094),skyFill);
         }
@@ -290,7 +323,7 @@ kernel void draw(instance_acceleration_structure world [[buffer(0)]],
             float alignment=saturate(dot(d,normalize(f.camera.forward.xyz)));
             float falloff=smoothstep(0.928f,0.999f,alignment)/(1+s.distance*s.distance);
             float light=saturate(dot(-d,s.n))*falloff;
-            c+=float3(30,25,19)*light*(s.base*(1-0.92f*s.metal)+0.024f);
+            c+=float3(13.5,11.8,9.7)*light*(s.base*(1-0.92f*s.metal)+0.012f);
         }
         if((s.metal>0.8f || s.glass) && !s.luminous) c+=specularPath(scene,s,d,xi,false);
         if(s.glass) {
@@ -357,6 +390,7 @@ kernel void bounce(instance_acceleration_structure world [[buffer(0)]],
     if(source.distance>0) {
         c=environment(source)+sunlight(scene,source,-l,sun);
         #if COURT
+        if(source.luminous) c=0;  // already sampled explicitly
         c=min(c,float3(1.15f))*mix(0.52f,0.81f,smoothstep(0.0f,0.58f,source.distance));
         #else
         c=min(c,float3(1.7f));
@@ -383,6 +417,7 @@ kernel void bounce(instance_acceleration_structure world [[buffer(0)]],
 // use the same blockers as surface shadows. Also collect light above white
 // for a small optical halo around the sun's reflection.
 kernel void mist(instance_acceleration_structure world [[buffer(0)]],
+                 device const Instance *instances [[buffer(3)]],
                  constant Frame &f [[buffer(6)]],
                  texture2d<half,access::read> direct [[texture(0)]],
                  texture2d<half,access::read> surface [[texture(1)]],
@@ -406,10 +441,31 @@ kernel void mist(instance_acceleration_structure world [[buffer(0)]],
     }
     float3 bright=0;
     for(uint y=0;y<8;y+=2) for(uint x=0;x<8;x+=2) {
-        float3 src=float3(direct.read(8*xy+uint2(x,y)).xyz);
+        float3 src=float3(direct.read(min(8*xy+uint2(x,y),uint2(size)-1)).xyz);
         bright+=max(src-1.6f,0.0f);
     }
+    #if COURT
+    // Separate lens scatter from luminous fog. Integrate inverse-square
+    // falloff analytically along the visible path, testing the nearest point
+    // for occlusion. Thin haze, not a second image of the light source.
+    float3 scatter=bright*(0.005f/16);
+    for(int j=0;j<LIGHT_COUNT;j++) {
+        float3 delta=float3(instances[j].p)-f.camera.eye.xyz;
+        float z=dot(delta,d);
+        float3 perpendicular=delta-z*d;
+        float r2=dot(perpendicular,perpendicular);
+        if(r2>9 || z<-3 || z>length+3) continue;
+        float3 toward=delta-clamp(z,0.0f,max(0.0f,length-0.015f))*d;
+        float dist=sqrt(dot(toward,toward));
+        if(dist>GLOBE_RADIUS && t.intersect(ray(float3(instances[j].p),-toward/dist,0.001f,dist),world,1u).type!=intersection_type::none) continue;
+        float b=rsqrt(r2+square(GLOBE_RADIUS));
+        float integral=b*(atan((length-z)*b)+atan(z*b));
+        scatter+=float3(7.85,2.18,0.235)*(square(GLOBE_RADIUS)*0.0034f*integral*(1-smoothstep(1.0f,9.0f,r2)));
+    }
+    air.write(half4(half3(scatter),half(light/steps)),xy);
+    #else
     air.write(half4(half3(bright/16),half(light/steps)),xy);
+    #endif
 }
 float3 film(float3 x) {
     // Shoulder in linear HDR, then sRGB output. Preserve warm highlights.
@@ -464,8 +520,10 @@ kernel void resolve(constant Frame &f [[buffer(6)]],
         float shaft=min(hit.w,42.0f)*volume.w*(0.00072f+0.005f*powr(saturate(dot(d,sun)),6.0f));
         #if COURT
         shaft=min(hit.w,30.0f)*volume.w*(0.00225f+0.018f*powr(saturate(dot(d,sun)),6.0f));
-        #endif
+        color=film(haze(color,hit.w,d,pos.y)+daylight*shaft+volume.xyz);
+        #else
         color=film(haze(color,hit.w,d,pos.y)+daylight*shaft+volume.xyz*0.095f);
+        #endif
         if(f.number) {
             float depth;
             float2 prior=previousPixel(pos,uint(source.w),f,instances,last,size,depth);
@@ -483,5 +541,66 @@ kernel void resolve(constant Frame &f [[buffer(6)]],
         }
     } else color=film(color);
     next.write(half4(half3(color),1),xy);
+    #if !COURT
     out.write(half4(half3(color),1),xy);
+    #endif
 }
+
+#if COURT
+// Refract the view behind the hot air, after temporal reconstruction so
+// history cannot average out the convection. A vertical ellipsoid above
+// each moving globe bounds the path through its plume. Depth clips the path.
+kernel void heat(constant Frame &f [[buffer(6)]],
+                 device const Instance *instances [[buffer(3)]],
+                 texture2d<half,access::read> surface [[texture(1)]],
+                 texture2d<half,access::sample> color [[texture(7)]],
+                 texture2d<half,access::write> out [[texture(8)]],
+                 uint2 xy [[thread_position_in_grid]]) {
+    float2 size=float2(out.get_width(),out.get_height());
+    float3 d=direction(float2(xy),size,f);
+    float depth=surface.read(xy).w;
+    if(depth<=0) depth=1200;
+    float3 eye=f.camera.eye.xyz;
+    float3 inv=float3(1.0,0.44,1.0)/(GLOBE_RADIUS*1.72f);
+    float3 v=d*inv;
+    float iv=1/dot(v,v);
+    float amount=0, distanceSum=0;
+    for(int j=0;j<LIGHT_COUNT;j++) {
+        float3 c=float3(instances[j].p)+float3(0,GLOBE_RADIUS*3.1f,0);
+        float3 a=(c-eye)*inv;
+        float z=dot(a,v)*iv;
+        float chord=1-length_squared(a-v*z);
+        if(chord<=0) continue;
+        float h=sqrt(chord*iv);
+        float start=max(0.0f,z-h),end=min(depth,z+h);
+        float w=max(0.0f,end-start)*chord;
+        distanceSum+=w*(start+end)*0.5f;
+        amount+=w;
+    }
+    constexpr sampler linear(coord::pixel,filter::linear,address::clamp_to_edge);
+    float2 uv=float2(xy)+0.5f;
+    if(amount>0) {
+        float z=distanceSum/amount;
+        float3 p=eye+d*z;
+        float2 st=float2(p.z+0.36f*p.x,p.y);
+        float t=f.time;
+        st.y-=t*0.69f;
+        st.x+=0.09f*noise(st*float2(5,3)+t*0.33f);
+        float2 a=st*float2(17,9), b=st*float2(41,24);
+        float2 flow=float2(noise(a),noise(a.yx+27.1f))-0.5f;
+        flow+=0.43f*(float2(noise(b+0.29f*t),noise(b.yx+5.73f))-0.5f);
+        float power=(1-exp(-amount*2.7f))*saturate((depth-z)*1.8f)*saturate(5.5f/max(0.01f,z));
+        float2 warped=uv+flow*float2(0.014f,0.008f)*size.y*power;
+        // Reject the whole bilinear footprint across foreground edges.
+        // Pulling just the edge of a hot globe makes a second bright outline.
+        float2 at=floor(warped-0.5f);
+        float nearest=1200;
+        for(int i=0;i<2;i++) for(int j=0;j<2;j++) {
+            float sampleZ=surface.read(uint2(clamp(at+float2(i,j),0.0f,size-1))).w;
+            if(sampleZ>0) nearest=min(nearest,sampleZ);
+        }
+        uv=mix(uv,warped,smoothstep(z+0.12f,z+0.46f,nearest));
+    }
+    out.write(color.sample(linear,uv),xy);
+}
+#endif

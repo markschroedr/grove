@@ -171,7 +171,9 @@ kernel void contacts(instance_acceleration_structure world [[buffer(0)]],
 
 // Relaxed projected Jacobi. Each contact applies equal and opposite impulses.
 // Integer accumulation keeps cross-workgroup sums independent of GPU ordering.
-float invI(Body b) { return (b.position.w==1 ? 2.5f : (b.position.w==2 ? 1.5f:(b.position.w==3 ? 0.23f:0.93f)))/(BODY_SCALE*BODY_SCALE); } // unit mass, scalar ring inertia
+float invI(Body b) {
+    if(b.position.w==4) return 2.5f/(GLOBE_RADIUS*GLOBE_RADIUS);
+    return (b.position.w==1 ? 2.5f : (b.position.w==2 ? 1.5f:(b.position.w==3 ? 0.23f:0.93f)))/(BODY_SCALE*BODY_SCALE); } // unit mass, scalar ring inertia
 void accumulate(device Delta &sum,float3 r,float3 impulse,float inertia) {
     int3 v=int3(round(impulse*100000)), w=int3(round(cross(r,impulse)*(inertia*100000)));
     for(uint k=0;k<3;k++) {

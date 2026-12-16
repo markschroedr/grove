@@ -5,6 +5,7 @@ private struct Frame {
     var camera, previous: Camera
     var jitter, priorJitter: SIMD2<Float>
     var number, sphereMesh, spotlight: UInt32
+    var time: Float
 }
 
 final class Lighting {
@@ -40,7 +41,8 @@ final class Lighting {
         var frame = Frame(
             camera: camera, previous: previous?.camera ?? camera,
             jitter: seq - floor(seq) - 0.5, priorJitter: previous?.jitter ?? .zero, number: number,
-            sphereMesh: UInt32(engine.mesh + 1), spotlight: engine.spotlight ? 1 : 0)
+            sphereMesh: UInt32(engine.mesh + 1), spotlight: engine.spotlight ? 1 : 0,
+            time: Float(engine.cloth?.tick ?? 0) * engine.params.dt)
         let e = engine.scene(cb)
         e.setBytes(&frame, length: MemoryLayout<Frame>.stride, index: 6)
         e.setBuffer(last, offset: 0, index: 7)
@@ -64,6 +66,7 @@ final class Lighting {
         dispatch(engine.mist, air)
         dispatch(engine.bounce, light[i])
         dispatch(engine.resolve, image)
+        if let heat = engine.heat { dispatch(heat, image) }
         e.endEncoding()
         let copy = cb.makeBlitCommandEncoder()!
         copy.copy(
