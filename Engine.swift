@@ -69,12 +69,14 @@ final class Engine {
     var light: Lighting?
     let pick, counts: MTLBuffer
     let lanes = MTLSize(width: 128, height: 1, depth: 1)
-    let count: Int
+    let capacity: Int
+    var count: Int { Int(params.count) }
+    private var nextThrow: Int
     var params: Parameters
     let mesh: Int
     let original: [Body]
 
-    init(device d: MTLDevice, jungle: Jungle, release: [Body], grid: Int) throws {
+    init(device d: MTLDevice, jungle: Jungle, release: [Body], grid: Int, extra: Int = 0) throws {
         precondition(d.supportsRaytracing)
         device = d
         let q = d.makeCommandQueue()!
@@ -97,18 +99,20 @@ final class Engine {
         let shapeSampler = try pipeline("sampleShape")
         let compact = try pipeline("compact")
         counts = d.makeBuffer(length: 2 * 4, options: .storageModePrivate)!
-        count = release.count
+        capacity = release.count + extra
+        nextThrow = release.count
         original = release
         params = Parameters(count: UInt32(release.count), grid: UInt32(grid))
         let index = jungle.meshes.count - 2
         mesh = index
-        let inst = release.enumerated().map { Instance.rigid(index, $0.element, $0.offset) }
+        var inst = release.enumerated().map { Instance.rigid(index, $0.element, $0.offset) }
+        inst += Array(repeating: Instance.hidden(index), count: extra)
         // One hierarchy for every ray. Only the leading instances move.
         instances = d.buffer(inst + jungle.instances)
-        bodies = d.buffer(release)
+        bodies = d.buffer(release + Array(repeating: Body(position: .zero), count: extra))
         probes = d.makeBuffer(length: 2 * 12 * grid * grid * 32, options: .storageModePrivate)!
-        hits = d.makeBuffer(length: count * 8 * 48, options: .storageModeShared)!
-        delta = d.makeBuffer(length: count * 24, options: .storageModeShared)!
+        hits = d.makeBuffer(length: capacity * 8 * 48, options: .storageModeShared)!
+        delta = d.makeBuffer(length: capacity * 24, options: .storageModeShared)!
         var base = [UInt32]()
         var all = [F]()
         for m in jungle.meshes {
@@ -150,8 +154,9 @@ final class Engine {
         desc.usage = .refit
         worldDesc = desc
         world = make(desc)
+        let sizes = d.accelerationStructureSizes(descriptor: desc)
         scratch = d.makeBuffer(
-            length: max(256, d.accelerationStructureSizes(descriptor: desc).refitScratchBufferSize),
+            length: max(256, sizes.refitScratchBufferSize, sizes.buildScratchBufferSize),
             options: .storageModePrivate)!
         let e = build.makeComputeCommandEncoder()!
         for shape in 0..<2 {
@@ -171,7 +176,9 @@ final class Engine {
         e.endEncoding()
         let ms = build.finish()
         let total =
-            (jungle.instances + inst).reduce(0) { $0 + jungle.meshes[Int($1.mesh)].vertices.count / 3 }
+            (jungle.instances + inst.prefix(release.count)).reduce(0) {
+                $0 + jungle.meshes[Int($1.mesh)].vertices.count / 3
+            }
         logLine(
             "\(d.name) | \(total) instanced triangles, \(all.count/3) unique, \(release.count) bodies | \(6*grid*grid) chord casts per shape at load | build \(Int(ms)) ms"
         )
@@ -183,7 +190,9 @@ final class Engine {
         )
     }
     func reset(_ state: [Body]) {
-        precondition(state.count == count)
+        precondition(state.count == original.count)
+        nextThrow = state.count
+        params.count = UInt32(state.count)
         // Called only between runs, after outstanding frames finish.
         state.withUnsafeBytes {
             bodies.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count)
@@ -203,9 +212,42 @@ final class Engine {
             ins.c.x = z.z
             out[i] = ins
         }
+        for i in count..<capacity { out[i] = Instance.hidden(mesh) }
         let cb = queue.makeCommandBuffer()!
-        refit(cb)
+        rebuild(cb)
         cb.finish()
+    }
+
+    // Only insertion can change the mesh or mask of a slot. Rebuild the
+    // instance level then; motion still refits it. Never rebuild a mesh.
+    func rebuild(_ cb: MTLCommandBuffer) {
+        let enc = cb.makeAccelerationStructureCommandEncoder()!
+        enc.build(
+            accelerationStructure: world, descriptor: worldDesc, scratchBuffer: scratch,
+            scratchBufferOffset: 0)
+        enc.endEncoding()
+    }
+    func toss(_ cb: MTLCommandBuffer, _ camera: Camera, _ kind: ThrowKind) {
+        let id = nextThrow
+        precondition(id < capacity)
+        nextThrow = id + 1 == capacity ? original.count : id + 1
+        params.count = max(params.count, UInt32(id + 1))
+        let body = kind.body(camera)
+        var ins = Instance(mesh + body.shape, body.xyz)
+        ins.mask = kind.glass ? 2 : 1
+        // Queue the writes after prior frames instead of mutating in-flight state.
+        let copy = cb.makeBlitCommandEncoder()!
+        func upload<T>(_ value: T, _ dst: MTLBuffer) {
+            let stride = MemoryLayout<T>.stride
+            copy.copy(
+                from: device.buffer([value]), sourceOffset: 0, to: dst, destinationOffset: id * stride,
+                size: stride)
+        }
+        upload(body, bodies)
+        upload(ins, instances)
+        copy.fill(buffer: pick, range: 0..<pick.length, value: 0)
+        copy.endEncoding()
+        rebuild(cb)
     }
     func refit(_ cb: MTLCommandBuffer) {
         let e = cb.makeAccelerationStructureCommandEncoder()!
@@ -268,7 +310,7 @@ final class Engine {
     }
     func render(_ cb: MTLCommandBuffer, _ image: MTLTexture, _ camera: Camera) {
         if light?.direct.width != image.width || light?.direct.height != image.height {
-            light = Lighting(device, image, count * MemoryLayout<Instance>.stride)
+            light = Lighting(device, image, capacity * MemoryLayout<Instance>.stride)
         }
         light!.encode(self, cb, image, camera)
     }

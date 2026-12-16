@@ -6,6 +6,11 @@ Inspired by Olivier St-Laurent’s [The Ultimate Physics Engine](https://youtu.b
 
 Double-click **Grove.command** or run `./run --play`. Space releases or pauses, R resets, right-drag looks around, WASD flies, Q/E lowers/raises, Shift accelerates. Left-drag a body and let go to throw it.
 
+Press **1** metal ball, **2** jade ring, **3** glass ball or **4** glass ring to throw from the centre of the view. Tap or hold **F** to repeat the selected throw while flying. After 48 throws the oldest thrown object is reused. R clears throws and restores the release.
+
+- `./run --demo breakshot --play` — fly around the billiard terrace. Also try `vortex` (open funnel) or `steps` (temple cascade).
+- `./run --demo vortex --save` — 15-second camera and throw sequence. The same three cases work here.
+
 - `./run --play --bodies 1 --clear` — centred drop. Remove `--clear` to catch the rim.
 - `./run --frames 180` — 1080p offscreen, four 120 Hz physics steps per frame. GPU and synchronous wall timings exclude the first three frames.
 - `./run --forest --frames 180 --save` — rise through the understory toward the canopy.

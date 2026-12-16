@@ -34,9 +34,18 @@ func release(_ count: Int) -> [Body] {
     }
     return result
 }
+let demo: Demo? = {
+    guard let i = args.firstIndex(of: "--demo") else { return nil }
+    guard i + 1 < args.count, let d = Demo(rawValue: args[i + 1]) else {
+        fatalError("Choose --demo breakshot, vortex or steps")
+    }
+    return d
+}()
 let device = MTLCreateSystemDefaultDevice()!
 let engine = try Engine(
-    device: device, jungle: Jungle(count: trees, detail: detail), release: release(n), grid: grid)
+    device: device, jungle: Jungle(count: trees, detail: detail, demo: demo),
+    release: demo?.release ?? release(n),
+    grid: grid, extra: demo != nil || args.contains("--play") ? 48 : 0)
 
 func still(_ p: V = V(7, 5, 10)) -> Camera { Camera(from: p, to: V(0, 2.4, 0)) }
 
@@ -87,9 +96,11 @@ func movie(_ frames: Int) {
             let cb = engine.queue.makeCommandBuffer()!
             let t = Float(frame) / 30
             let frozen = args.contains("--frozen") || (fly && frame < 90) || (showcase && frame < 96)
-            if !frozen { for _ in 0..<4 { engine.step(cb) } }
             let camera: Camera
-            if forest {
+            if let demo {
+                camera = demo.camera(t)
+                if !frozen, let kind = demo.toss(at: frame) { engine.toss(cb, camera, kind) }
+            } else if forest {
                 let a = smooth(0, 6, t)
                 let eye = V(-8.1 - 3.6 * a, 1.69 + 2.3 * a, 2.1 + 4.4 * a)
                 camera = Camera(from: eye, to: eye + V(-1, 0.21 + 0.64 * a, 0.48), lens: 1.77)
@@ -112,6 +123,7 @@ func movie(_ frames: Int) {
             } else {
                 camera = still()
             }
+            if !frozen { for _ in 0..<4 { engine.step(cb) } }
             engine.render(cb, image, camera)
             let ms = cb.finish()
             if frame >= min(3, frames - 1) {
@@ -131,13 +143,13 @@ func movie(_ frames: Int) {
         "\(w)×\(h) | GPU p50/p95 \(percentiles(gpu)) | serial frame \(percentiles(wall)) | allocated \(device.currentAllocatedSize/1_048_576) MiB"
     )
     logLine(
-        "static \(Int(stat.x)), mutual \(Int(stat.y)), max probe depth \(states.map{$0.stats.z}.max()!), lowest y \(states.map{$0.position.y}.min()!), mean speed \(states.map{simd_length($0.velocity)}.reduce(0,+)/Float(n))"
+        "\(states.count) bodies, static \(Int(stat.x)), mutual \(Int(stat.y)), max probe depth \(states.map{$0.stats.z}.max()!), lowest y \(states.map{$0.position.y}.min()!), mean speed \(states.map{simd_length($0.velocity)}.reduce(0,+)/Float(states.count))"
     )
 }
 if args.contains("--play") {
-    play(engine)
+    play(engine, start: demo?.camera(0))
 } else if args.contains("--inspect") {
     inspect(option("--ticks", 360))
 } else {
-    movie(option("--frames", 12))
+    movie(option("--frames", demo == nil ? 12 : 450))
 }

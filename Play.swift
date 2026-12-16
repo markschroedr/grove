@@ -4,6 +4,9 @@ import simd
 private final class Playground: MTKView, MTKViewDelegate {
     let sim: Engine
     var keys = Set<UInt16>()
+    var kind = ThrowKind.metal
+    var pending = false
+    var repeatAt = 0.0
     var eye = V(0.7, 2.92, 10.4)
     var yaw: Float = -0.062
     var pitch: Float = -0.072
@@ -27,6 +30,13 @@ private final class Playground: MTKView, MTKViewDelegate {
         keys.insert(event.keyCode)
         guard !event.isARepeat else { return }
         switch event.keyCode {
+        case 3, 18, 19, 20, 21:  // F, 1...4
+            if let index = [18, 19, 20, 21].firstIndex(of: event.keyCode) {
+                kind = ThrowKind.allCases[index]
+            }
+            pending = true
+            waiting = false
+            hold = false
         case 49: waiting.toggle()
         case 15:
             resetRequested = true
@@ -68,6 +78,8 @@ private final class Playground: MTKView, MTKViewDelegate {
             sim.reset(sim.original)
             resetRequested = false
             hold = false
+            pending = false
+            elapsed = 0
             slots.signal()
             slots.signal()
         }
@@ -76,6 +88,11 @@ private final class Playground: MTKView, MTKViewDelegate {
         slots.wait()
         let cb = sim.queue.makeCommandBuffer()!
         if !waiting {
+            if pending || (keys.contains(3) && now >= repeatAt && !hold) {
+                sim.toss(cb, camera, kind)
+                repeatAt = now + 0.28
+                pending = false
+            }
             elapsed += dt
             let tick = Double(sim.params.dt)
             while elapsed >= tick {
@@ -91,17 +108,23 @@ private final class Playground: MTKView, MTKViewDelegate {
     }
 }
 
-func play(_ engine: Engine) {
+func play(_ engine: Engine, start: Camera?) {
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
     let view = Playground(engine)
+    if let start {
+        view.eye = V(start.eye.x, start.eye.y, start.eye.z)
+        let d = unit(V(start.forward.x, start.forward.y, start.forward.z))
+        view.yaw = atan2(d.x, -d.z)
+        view.pitch = asin(d.y)
+    }
     let window = NSWindow(
         contentRect: view.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
         backing: .buffered, defer: false)
     window.contentAspectRatio = NSSize(width: 16, height: 9)
     window.isReleasedWhenClosed = false
     window.title =
-        "Grove  ·  Space: drop/pause   R: reset   WASD QE: fly   Right: look   Left: grab   ·   Inspired by Olivier St-Laurent"
+        "Grove  ·  F / 1–4: throw   Space: pause   R: reset   WASD QE: fly   Right: look   Left: grab   ·   Inspired by Olivier St-Laurent"
     window.contentView = view
     window.center()
     window.makeKeyAndOrderFront(nil)

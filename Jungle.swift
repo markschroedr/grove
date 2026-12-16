@@ -286,6 +286,11 @@ func understory(_ seed: UInt64) -> Mesh {
 struct Instance {
     var a, b, c: F
     var options: UInt32 = 4, mask: UInt32 = 1, table: UInt32 = 0, mesh: UInt32
+    static func hidden(_ mesh: Int) -> Instance {
+        var item = Instance(mesh)
+        item.mask = 0
+        return item
+    }
     // Light can cross glass. Picking, primary and contact rays see both masks.
     static func rigid(_ mesh: Int, _ body: Body, _ id: Int) -> Instance {
         var item = Instance(mesh + body.shape, body.xyz)
@@ -304,16 +309,19 @@ struct Instance {
 struct Jungle {
     let meshes: [Mesh]
     var instances = [Instance(0)]
-    init(count: Int, detail: Int) {
+    init(count: Int, detail: Int, demo: Demo? = nil) {
         let trees = (1...6).map { tree(UInt64($0)) }
         let shrubs = (1...3).map { understory(UInt64($0 + 20)) }
-        meshes = [valley()] + trees + shrubs + [hoop(detail), sphere()]
+        var terrain = valley()
+        demo?.build(&terrain)
+        meshes = [terrain] + trees + shrubs + [hoop(detail), sphere()]
         var rng = Seed()
         while instances.count <= count {
             let near = instances.count <= min(202, count)
             let x = (rng.next() - 0.5) * (near ? 92 : 1000)
             let z = (rng.next() - 0.5) * (near ? 92 : 1000)
             if abs(x) < 14 && z > -32 && z < 12 { continue }
+            if demo != nil && x * x + (z - 4) * (z - 4) < 22 * 22 { continue }
             let scale = 0.48 + rng.next() * 1.17
             instances.append(
                 Instance(1 + instances.count % trees.count, V(x, height(x, z), z), scale, tau * rng.next()))

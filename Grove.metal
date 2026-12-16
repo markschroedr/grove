@@ -81,6 +81,8 @@ kernel void compact(device Probe *probes [[buffer(0)]],
     if(!lane) counts[shape]=end;
 }
 
+float3 speed(Body b,float3 r) { return b.velocity.xyz+cross(b.spin.xyz,r); }
+
 kernel void contacts(instance_acceleration_structure world [[buffer(0)]],
                      device const Instance *instances [[buffer(3)]],
                      device const float4 *vertices [[buffer(4)]],
@@ -132,14 +134,22 @@ kernel void contacts(instance_acceleration_structure world [[buffer(0)]],
     }
     if(rank) atomic_fetch_max_explicit(&best[slot],rank,memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if(rank && rank==atomic_load_explicit(&best[slot],memory_order_relaxed))
+    if(rank && rank==atomic_load_explicit(&best[slot],memory_order_relaxed)) {
+        // Snapshot impact velocity once. Iterations target the same rebound;
+        // support contacts below 1 m/s should settle rather than keep bouncing.
+        int j=int(found.point.w);
+        float3 relative=speed(body,found.point.xyz-body.position.xyz);
+        if(j>=0) relative-=speed(bodies[j],found.point.xyz-bodies[j].position.xyz);
+        float closing=-dot(relative,found.axis.xyz);
+        float restitution=(j>=0 && shape==1 && bodies[j].position.w==1) ? 0.68f : 0.24f;
+        found.impulse.w=closing>1 ? restitution*closing : 0;
         manifold[id*8+slot]=found;
+    }
 }
 
 // Relaxed projected Jacobi. Each contact applies equal and opposite impulses.
 // Integer accumulation keeps cross-workgroup sums independent of GPU ordering.
 float invI(Body b) { return b.position.w==1 ? 2.5f : 0.93f; } // unit mass, scalar ring inertia
-float3 speed(Body b,float3 r) { return b.velocity.xyz+cross(b.spin.xyz,r); }
 void accumulate(device Delta &sum,float3 r,float3 impulse,float inertia) {
     int3 v=int3(round(impulse*100000)), w=int3(round(cross(r,impulse)*(inertia*100000)));
     for(uint k=0;k<3;k++) {
@@ -162,7 +172,7 @@ kernel void solve(device const Body *b [[buffer(0)]],device Contact *hits [[buff
     float vn=dot(dv,n), bias=clamp((c.axis.w-0.0015f)*0.18f/p.dt,0.0f,2.0f);
     float gain=(j>=0 ? 0.10f : 0.16f) / mass;
     float3 old=c.impulse.xyz;
-    float lambda=max(0.0f,dot(old,n)+(bias-vn)*gain);
+    float lambda=max(0.0f,dot(old,n)+(max(bias,c.impulse.w)-vn)*gain);
     float3 slip=old-n*dot(old,n)-(dv-vn*n)*gain;
     float3 next=lambda*n+slip*min(1.0f,0.67f*lambda/max(1e-8f,length(slip)));
     hits[index].impulse.xyz=next;
