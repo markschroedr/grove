@@ -1,0 +1,367 @@
+// Scene-linear lighting. Visibility and all bounces see the physics meshes.
+struct Camera { float4 eye, forward, right, up; };
+struct Frame {
+    Camera camera, previous;
+    float2 jitter, priorJitter;
+    uint number, sphereMesh;
+};
+constant float3 sun=float3(-0.6110933,0.7363173,0.2905198);
+constant float3 daylight=float3(3.35,2.52,1.56);
+constant float3 zenith=float3(0.24,0.49,0.9);
+float square(float x) { return x*x; }
+float hash2(float2 p) {
+    float3 t=fract(float3(p.xyx)*0.1031f);
+    t+=dot(t,t.yzx+33.33f);
+    return fract((t.x+t.y)*t.z);
+}
+float noise(float2 p) {
+    float2 a=floor(p),f=fract(p); f=f*f*(3-2*f);
+    return mix(mix(hash2(a),hash2(a+float2(1,0)),f.x),
+               mix(hash2(a+float2(0,1)),hash2(a+1),f.x),f.y);
+}
+float2 sequence(uint2 pixel, uint frame) {
+    float h=fract(52.982f*fract(dot(float2(pixel),float2(0.06711056f,0.00583715f))));
+    return fract(float2(h,hash2(float2(pixel)))+float2(0.75487766f,0.5698403f)*float(frame%1024));
+}
+float3 sky(float3 d) {
+    float horizon=exp(-4*max(0.0f,d.y));
+    float glow=saturate(dot(d,sun));
+    return mix(zenith,float3(1.13,1.15,1.1),horizon)
+        + daylight*(0.24f*powr(glow,12.0f)+0.6f*powr(glow,520.0f));
+}
+float3 haze(float3 c, float dist, float3 d, float altitude) {
+    float optical=max(0.0f,dist-4)*(0.0011f+0.002f*exp(-max(0.0f,altitude)*0.048f));
+    float3 mist=float3(0.32,0.435,0.51)+daylight*(0.018f+0.36f*powr(saturate(dot(d,sun)),6.0f));
+    return mix(c,mist,1-exp(-optical));
+}
+float3 direction(float2 xy, float2 size, constant Frame &f) {
+    float2 uv=(xy+0.5f+f.jitter-size*0.5f)*(2/size.y);
+    return normalize(f.camera.forward.xyz+uv.x*f.camera.right.xyz-uv.y*f.camera.up.xyz);
+}
+struct Surface {
+    float3 pos, n, base;
+    float distance, metal, rough, leaf;
+    uint object;  // 0 for scenery, otherwise 1-based rigid body index
+};
+struct Scene {
+    instance_acceleration_structure world;
+    device const Instance *instances;
+    device const float4 *vertices;
+    device const uint *offset;
+    uint sphereMesh;
+
+    bool visible(float3 pos,float3 l,float bias) const {
+        Tracer t; t.assume_geometry_type(geometry_type::triangle);
+        t.accept_any_intersection(true);
+        ray r(pos,l,bias,155.0f);
+        return t.intersect(r,world).type==intersection_type::none;
+    }
+    Surface trace(ray r, bool detailed) const {
+        Tracer t; t.assume_geometry_type(geometry_type::triangle);
+        auto h=t.intersect(r,world);
+        Surface s={};
+        if(h.type==intersection_type::none) return s;
+        Instance ins=instances[h.instance_id];
+        bool rigid=ins.mesh>=sphereMesh-1;
+        s.object=rigid ? h.instance_id+1 : 0;
+        device const float4 *v=vertices+offset[ins.mesh]+3*h.primitive_id;
+        s.distance=h.distance;
+        s.pos=r.origin+h.distance*r.direction;
+        s.base=float3(v[0].w,v[1].w,v[2].w);
+        s.n=normalize(ins.matrix()*normal(v));
+        s.rough=0.82;
+        if(rigid) {
+            float3 p=s.pos-float3(ins.p);
+            if(ins.mesh==sphereMesh) {
+                s.n=normalize(p);
+                uint kind=h.instance_id%3;
+                s.base=kind==1 ? float3(0.97,0.57,0.17) : (kind==2 ? float3(0.89,0.92,0.95) : float3(0.73,0.28,0.14));
+                s.metal=1; s.rough=0.065;
+            } else {
+                float3 local=transpose(ins.matrix())*p;
+                float2 radial=normalize(local.xz);
+                float2 uv=float2(length(local.xz)-1.12f,local.y)/float2(0.34f,0.29f);
+                float2 grad=sign(uv)*powr(abs(uv),float2(2.63636f))/float2(0.34f,0.29f);
+                s.n=normalize(ins.matrix()*float3(radial.x*grad.x,grad.y,radial.y*grad.x));
+                bool gold=s.base.y>0.3f;
+                s.metal=gold?0.98f:0.1f; s.rough=gold?0.22f:0.46f;
+                if(gold) s.base=float3(0.96,0.56,0.18);
+                else {
+                    float patina=noise(local.xz*4.5f+local.y*3);
+                    s.base=mix(float3(0.016,0.044,0.047),float3(0.052,0.175,0.127),patina);
+                    if(detailed) s.base*=0.74f+0.48f*noise(local.xz*46+local.y*38);
+                }
+            }
+        } else if(s.base.g>s.base.r*1.35f) {
+            s.leaf=1;
+            s.base*=float3(0.62,0.57,0.36);
+        } else if(ins.mesh==0) {
+            float2 st=s.pos.xz+s.pos.y*float2(0.56,0.8);
+            float coarse=noise(st*0.84f);
+            float grain=noise(st*5.6f);
+            float wear=0.55f*coarse+0.28f*grain+0.17f*noise(st*26);
+            bool ground=s.pos.y<0 && s.n.y>0.95f;
+            if(ground) {
+                s.base=mix(float3(0.03,0.05,0.013),float3(0.34,0.233,0.143),smoothstep(0.26f,0.63f,wear));
+                s.rough=0.58;
+            } else {
+                s.base=mix(s.base*0.74f,float3(0.047,0.069,0.014),smoothstep(0.49f,0.76f,wear+0.08f*s.n.y));
+            }
+            if(abs(s.n.y)<0.1f && s.pos.z < -5 && s.pos.y>0) {
+                float row=floor(s.pos.y/0.56f);
+                float col=(abs(s.n.z)>0.5f ? s.pos.x:s.pos.z)/1.35f+0.5f*row;
+                float2 edge=abs(fract(float2(col,s.pos.y/0.56f)+0.011f*grain)-0.5f);
+                s.base*=0.76f+0.35f*hash2(float2(floor(col),row));
+                s.base*=1-0.65f*smoothstep(0.472f,0.497f,max(edge.x,edge.y));
+            }
+            if(detailed) {
+                float grit=noise(st*110);
+                s.base*=0.36f+0.66f*wear+0.48f*grit;
+                s.n=normalize(s.n+float3(grit-0.5f,grain-0.5f,noise(st*75)-0.5f)*0.19f);
+            }
+        } else {
+            s.base*=0.48f;
+        }
+        if(dot(s.n,r.direction)>0) s.n=-s.n;
+        return s;
+    }
+};
+float3 fresnel(Surface s,float v) {
+    float3 f=mix(float3(0.04),s.base,s.metal);
+    float t=1-saturate(v);
+    return f+(1-f)*square(square(t))*t;
+}
+float3 sunlight(thread const Scene &scene,Surface s,float3 view,float3 l) {
+    float nl=dot(s.n,l);
+    float transmitted=s.leaf*max(0.0f,-nl);
+    if((nl<=0 && transmitted<=0) || !scene.visible(s.pos,l,0.001f+s.distance*0.00002f)) return 0;
+    float3 diffuse=s.base*(1-s.metal)*(max(nl,0.0f)+transmitted*float3(0.97,0.82,0.45));
+    float3 h=normalize(l+view);
+    // GGX, correlated Smith masking. daylight includes the Lambert 1/pi.
+    float nv=max(0.001f,dot(s.n,view)), nh=saturate(dot(s.n,h));
+    nl=saturate(nl);
+    float a2=square(square(max(0.11f,s.rough)));
+    float D=a2/square(nh*nh*(a2-1)+1);
+    float V=0.5f/max(0.001f,nl*sqrt(nv*nv*(1-a2)+a2)+nv*sqrt(nl*nl*(1-a2)+a2));
+    return daylight*(diffuse+fresnel(s,dot(view,h))*min(38.0f,D*V*nl));
+}
+float3 environment(Surface s) {
+    float up=saturate(0.5f+0.5f*s.n.y);
+    return s.base*mix(float3(0.13,0.107,0.066),float3(0.23,0.33,0.49),up)*(1-0.7f*s.metal);
+}
+float3 reflectScene(thread const Scene &scene, Surface first, float3 d, float2 xi) {
+    float3 energy=1, radiance=0;
+    Surface s=first;
+    for(int i=0;i<2;i++) {
+        energy*=fresnel(s,-dot(s.n,d));
+        float blur=0.36f*square(s.rough);
+        float3 spread=float3(xi-0.5f,fract(xi.x*5)-0.5f);
+        d=normalize(reflect(d,s.n)+blur*spread);
+        s=scene.trace(ray(s.pos,d,0.003f,500.0f),false);
+        if(!s.distance) return radiance+energy*sky(d);
+        float3 incoming=sunlight(scene,s,-d,sun);
+        bool mirror=s.metal>0.8 && i==0;
+        if(!mirror) incoming+=environment(s);
+        radiance+=energy*haze(incoming,s.distance,d,s.pos.y);
+        if(!mirror) break;
+    }
+    return radiance;
+}
+kernel void draw(instance_acceleration_structure world [[buffer(0)]],
+                 device const Instance *instances [[buffer(3)]],
+                 device const float4 *vertices [[buffer(4)]],
+                 device const uint *offset [[buffer(5)]],
+                 constant Frame &f [[buffer(6)]],
+                 texture2d<half,access::write> direct [[texture(0)]],
+                 texture2d<half,access::write> surface [[texture(1)]],
+                 texture2d<half,access::write> pigment [[texture(2)]],
+                 uint2 xy [[thread_position_in_grid]]) {
+    Scene scene={world,instances,vertices,offset,f.sphereMesh};
+    float2 size=float2(direct.get_width(),direct.get_height());
+    float3 d=direction(float2(xy),size,f);
+    Surface s=scene.trace(ray(f.camera.eye.xyz,d,0.025f,1200.0f),true);
+    float3 c=sky(d);
+    if(s.distance>0) {
+        float2 xi=sequence(xy,f.number);
+        float3 l=normalize(sun+float3(xi-0.5f,0)*0.010f);
+        c=sunlight(scene,s,-d,l);
+        if(s.metal>0.8f) c+=reflectScene(scene,s,d,xi);
+        if(s.leaf>0) c+=s.base*float3(0.09,0.14,0.055);
+    }
+    direct.write(half4(half3(c),half(s.object)),xy);
+    surface.write(half4(half3(s.n),half(s.distance)),xy);
+    pigment.write(half4(half3(s.base*(1-s.metal)),half(s.metal)),xy);
+}
+
+// Project the actual material point, including rigid motion. A missing or
+// disoccluded point must start a fresh lighting history.
+float2 previousPixel(float3 pos, uint object, constant Frame &f,
+                     device const Instance *instances, device const Instance *last,
+                     float2 size, thread float &distance) {
+    if(object) {
+        Instance a=instances[object-1], b=last[object-1];
+        float3 local=transpose(a.matrix())*(pos-float3(a.p));
+        pos=b.matrix()*local+float3(b.p);
+    }
+    float3 v=pos-f.previous.eye.xyz;
+    distance=length(v);
+    float z=dot(v,f.previous.forward.xyz);
+    if(z<=0) return -1;
+    float2 xy=float2(dot(v,f.previous.right.xyz),-dot(v,f.previous.up.xyz));
+    return size*0.5f-f.priorJitter+xy*(0.5f*size.y*length_squared(f.previous.forward.xyz)/z);
+}
+float3 ambient(float3 n) {
+    return mix(float3(0.13,0.102,0.07),float3(0.24,0.34,0.53),saturate(n.y*0.5f+0.5f));
+}
+kernel void bounce(instance_acceleration_structure world [[buffer(0)]],
+                   device const Instance *instances [[buffer(3)]],
+                   device const float4 *vertices [[buffer(4)]],
+                   device const uint *offset [[buffer(5)]],
+                   constant Frame &f [[buffer(6)]],
+                   device const Instance *last [[buffer(7)]],
+                   texture2d<half,access::read> direct [[texture(0)]],
+                   texture2d<half,access::read> surface [[texture(1)]],
+                   texture2d<half,access::read> pigment [[texture(2)]],
+                   texture2d<half,access::read> oldSurface [[texture(3)]],
+                   texture2d<half,access::read> oldLight [[texture(4)]],
+                   texture2d<half,access::write> light [[texture(5)]],
+                   uint2 xy [[thread_position_in_grid]]) {
+    uint2 pixel=xy*2;
+    float2 size=float2(surface.get_width(),surface.get_height());
+    float4 hit=float4(surface.read(pixel));
+    float3 n=hit.xyz;
+    if(hit.w<=0 || hit.w>55 || pigment.read(pixel).w>0.8h) {
+        light.write(half4(half3(ambient(n)),0),xy); return;
+    }
+    float3 d=direction(float2(pixel),size,f);
+    float3 pos=f.camera.eye.xyz+d*hit.w;
+    float2 xi=sequence(xy+uint2(131,61),f.number);
+    float phi=6.2831853f*xi.x, z=2*xi.y-1;
+    // Normal + uniform sphere, normalized, is cosine weighted.
+    float2 a=float2(cos(phi),sin(phi))*sqrt(max(0.0f,1-z*z));
+    float3 l=normalize(n+float3(a,z));
+    Scene scene={world,instances,vertices,offset,f.sphereMesh};
+    Surface source=scene.trace(ray(pos,l,0.003f+hit.w*0.0004f,30.0f),false);
+    float3 c;
+    if(source.distance>0) {
+        c=environment(source)+sunlight(scene,source,-l,sun);
+        c=min(c,float3(1.7f));
+    } else c=sky(l)*0.63f;
+    float age=1;
+    if(f.number) {
+        float depth;
+        float2 prior=previousPixel(pos,uint(direct.read(pixel).w),f,instances,last,size,depth);
+        if(all(prior>=0) && all(prior<size)) {
+            uint2 q=uint2(prior*0.5f);
+            float4 ref=float4(oldSurface.read(2*q));
+            if(abs(ref.w-depth)<0.035f+depth*0.005f && dot(ref.xyz,n)>0.88f) {
+                float4 history=float4(oldLight.read(q));
+                age=min(16.0f,history.w+1);
+                c=mix(history.xyz,c,1/age);
+            }
+        }
+    }
+    light.write(half4(half3(c),half(age)),xy);
+}
+
+// At one sample per 8x8 tile, walk just the humid foreground. Sun shafts
+// use the same blockers as surface shadows. Also collect light above white
+// for a small optical halo around the sun's reflection.
+kernel void mist(instance_acceleration_structure world [[buffer(0)]],
+                 constant Frame &f [[buffer(6)]],
+                 texture2d<half,access::read> direct [[texture(0)]],
+                 texture2d<half,access::read> surface [[texture(1)]],
+                 texture2d<half,access::write> air [[texture(9)]],
+                 uint2 xy [[thread_position_in_grid]]) {
+    float2 size=float2(surface.get_width(),surface.get_height());
+    uint2 pixel=min(xy*8+4,uint2(size)-1);
+    float3 d=direction(float2(pixel),size,f);
+    float maxDist=surface.read(pixel).w;
+    float length=maxDist>0 ? min(42.0f,maxDist):42.0f;
+    float light=0;
+    Tracer t; t.assume_geometry_type(geometry_type::triangle);
+    t.accept_any_intersection(true);
+    float jitter=hash2(float2(xy)+0.5f);
+    for(int k=0;k<8;k++) {
+        float3 p=f.camera.eye.xyz+d*((k+jitter)*length/8);
+        if(p.y>23) continue;
+        ray r(p,sun,0.01f,40.0f);
+        if(t.intersect(r,world).type==intersection_type::none) light+=1;
+    }
+    float3 bright=0;
+    for(uint y=0;y<8;y+=2) for(uint x=0;x<8;x+=2) {
+        float3 src=float3(direct.read(8*xy+uint2(x,y)).xyz);
+        bright+=max(src-1.6f,0.0f);
+    }
+    air.write(half4(half3(bright/16),half(light/8)),xy);
+}
+float3 film(float3 x) {
+    // Shoulder in linear HDR, then sRGB output. Preserve warm highlights.
+    x=max(0.0f,x*0.91f);
+    float3 c=saturate((x*(2.51f*x+0.03f))/(x*(2.43f*x+0.59f)+0.14f));
+    return powr(c,float3(1/2.2f));
+}
+kernel void resolve(constant Frame &f [[buffer(6)]],
+                    device const Instance *last [[buffer(7)]],
+                    device const Instance *instances [[buffer(3)]],
+                    texture2d<half,access::read> direct [[texture(0)]],
+                    texture2d<half,access::read> surface [[texture(1)]],
+                    texture2d<half,access::read> pigment [[texture(2)]],
+                    texture2d<half,access::read> oldSurface [[texture(3)]],
+                    texture2d<half,access::read> light [[texture(5)]],
+                    texture2d<half,access::sample> history [[texture(6)]],
+                    texture2d<half,access::write> next [[texture(7)]],
+                    texture2d<half,access::write> out [[texture(8)]],
+                    texture2d<half,access::sample> air [[texture(9)]],
+                    uint2 xy [[thread_position_in_grid]]) {
+    float2 size=float2(out.get_width(),out.get_height());
+    float4 hit=float4(surface.read(xy));
+    float3 n=hit.xyz;
+    float4 base=float4(pigment.read(xy)), source=float4(direct.read(xy));
+    float3 color=source.xyz;
+    if(hit.w>0) {
+        float3 d=direction(float2(xy),size,f);
+        float3 pos=f.camera.eye.xyz+d*hit.w;
+        if(base.w<0.8f) {
+            float3 indirect=ambient(n)*0.08f;
+            float weight=0.08f;
+            if(hit.w<55) {
+                for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++) {
+                    int2 q=clamp(int2(xy/2)+int2(x,y),int2(0),(int2(size)-1)/2);
+                    float4 nearby=float4(surface.read(uint2(q*2)));
+                    float4 sample=float4(light.read(uint2(q)));
+                    float dz=abs(nearby.w-hit.w)/(0.02f+0.006f*hit.w);
+                    float w=square(saturate(3*dot(nearby.xyz,n)-2))/(1+dz*dz);
+                    w*=min(1.0f,sample.w*0.25f);
+                    weight+=w;
+                    indirect+=w*sample.xyz;
+                }
+            }
+            color+=base.xyz*indirect/weight;
+        }
+        constexpr sampler linearAir(coord::pixel,filter::linear,address::clamp_to_edge);
+        float2 at=(float2(xy)+0.5f)/8;
+        float4 volume=float4(air.sample(linearAir,at))*0.32f;
+        for(int x=-1;x<=1;x+=2) for(int y=-1;y<=1;y+=2)
+            volume+=float4(air.sample(linearAir,at+float2(x,y)*0.95f))*0.17f;
+        float shaft=min(hit.w,42.0f)*volume.w*(0.00072f+0.005f*powr(saturate(dot(d,sun)),6.0f));
+        color=film(haze(color,hit.w,d,pos.y)+daylight*shaft+volume.xyz*0.095f);
+        if(f.number) {
+            float depth;
+            float2 prior=previousPixel(pos,uint(source.w),f,instances,last,size,depth);
+            if(all(prior>=0) && all(prior<size)) {
+                float4 ref=float4(oldSurface.read(uint2(prior)));
+                if(abs(ref.w-depth)<0.022f+depth*0.003f && dot(ref.xyz,n)>0.91f) {
+                    constexpr sampler linear(coord::pixel,filter::linear,address::clamp_to_edge);
+                    float3 past=float3(history.sample(linear,prior).xyz);
+                    float motion=length(prior-float2(xy)-0.5f);
+                    float keep=(base.w>0.8f?0.73f:0.87f)/(1+motion*0.045f);
+                    float limit=(source.w==0 && base.w<0.8f) ? 0.48f:0.18f;
+                    color=mix(color,clamp(past,color-limit,color+limit),keep);
+                }
+            }
+        }
+    } else color=film(color);
+    next.write(half4(half3(color),1),xy);
+    out.write(half4(half3(color),1),xy);
+}

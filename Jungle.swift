@@ -78,6 +78,33 @@ func hoop(_ detail: Int) -> Mesh {
     return m
 }
 
+// Smooth shading uses the radial normal. Visibility and contact both trace
+// these same triangles, including on the polished metal spheres.
+func sphere() -> Mesh {
+    var m = Mesh()
+    let n = 160
+    let k = 80
+    func point(_ i: Int, _ j: Int) -> V {
+        if j == 0 { return -up }
+        if j == k { return up }
+        let a = Float(i % n) * tau / Float(n)
+        let t = (Float(j) / Float(k) - 0.5) * Float.pi
+        return V(cos(a) * cos(t), sin(t), sin(a) * cos(t))
+    }
+    let white = V(repeating: 1)
+    for i in 0..<n {
+        for j in 0..<k {
+            let a = point(i, j)
+            let b = point(i, j + 1)
+            let c = point(i + 1, j + 1)
+            let d = point(i + 1, j)
+            if j < k - 1 { m.face(a, b, c, white) }
+            if j > 0 { m.face(a, c, d, white) }
+        }
+    }
+    return m
+}
+
 let bark = V(0.20, 0.105, 0.052)
 func tree(_ seed: UInt64) -> Mesh {
     var m = Mesh()
@@ -150,14 +177,64 @@ func valley() -> Mesh {
     m.log(V(0, -0.5, 0), V(0, 3.6, 0), 0.42, 0.21, bark, 16)
     m.log(V(0, 0.52, 0), V(-1.85, 1.92, -0.36), 0.17, 0.065, bark, 10)
     m.log(V(0, 0.66, 0), V(1.34, 1.6, 0.63), 0.19, 0.08, bark, 10)
-    for _ in 0..<650 {
+    // Uneven silhouettes catch grazing light along the edge of the clearing.
+    for _ in 0..<440 {
         let a = rng.next() * tau
         let r = 6 + 12 * rng.next()
         let x = cos(a) * r
         let z = sin(a) * r
         if abs(x) < 4 { continue }
         let h = rng.next() * 0.65 + 0.1
-        m.block(V(x, 0, z), V(h * 1.21, h, h * 0.8), stone * (0.4 + rng.next() * 0.42))
+        let c = stone * (0.35 + rng.next() * 0.4)
+        let origin = V(x, -0.02, z)
+        var foot = [V]()
+        var rim = [V]()
+        for j in 0..<8 {
+            let angle = Float(j) * tau / 8 + a
+            let side = V(cos(angle) * 1.3, 0, sin(angle)) * (0.85 + 0.38 * rng.next())
+            foot.append(origin + (side - up * 0.23) * h)
+            rim.append(origin + (side * 0.68 + up * (0.6 + rng.next() * 0.32)) * h)
+        }
+        for j in 0..<8 {
+            let k = (j + 1) % 8
+            m.quad(foot[j], rim[j], rim[k], foot[k], c)
+            m.face(rim[j], origin + up * h, rim[k], c)
+        }
+    }
+    // Understory in the sun gaps, with bent blades that transmit light.
+    for _ in 0..<920 {
+        let a = rng.next() * tau
+        let r = 5 + 23 * rng.next()
+        let x = cos(a) * r
+        let z = sin(a) * r
+        if abs(x) < 4 && z < 14 { continue }
+        let base = V(x, height(x, z) - 0.07, z)
+        let size = 0.25 + 1.15 * rng.next()
+        let tint = blend(V(0.06, 0.18, 0.055), V(0.31, 0.52, 0.06), rng.next())
+        for j in 0..<12 {
+            let b = Float(j) * 2.39996 + a
+            let d = V(cos(b), 0, sin(b))
+            let side = cross(d, up) * (size * 0.085)
+            let extent = size * (0.65 + 0.6 * rng.next())
+            let sway = 0.2 + 0.78 * rng.next()
+            let c = tint * (0.6 + 0.52 * rng.next())
+            var l = base
+            var e = base
+            for k in 1...4 {
+                let t = Float(k) * 0.25
+                let center = base + (d * (sway * t) + up * (1.93 * t - 1.42 * t * t)) * extent
+                let width = side * max(0, sin(t * Float.pi))
+                if k == 1 {
+                    m.face(base, center + width, center - width, c * 0.53)
+                } else if k == 4 {
+                    m.face(l, center, e, c)
+                } else {
+                    m.quad(l, center + width, center - width, e, c * (0.5 + 0.6 * t))
+                }
+                l = center + width
+                e = center - width
+            }
+        }
     }
     return m
 }
@@ -179,7 +256,7 @@ struct Jungle {
     let meshes: [Mesh]
     var instances = [Instance(0)]
     init(count: Int, detail: Int) {
-        meshes = [valley()] + (1...6).map { tree(UInt64($0)) } + [hoop(detail)]
+        meshes = [valley()] + (1...6).map { tree(UInt64($0)) } + [hoop(detail), sphere()]
         var rng = Seed()
         while instances.count <= count {
             let near = instances.count <= min(264, count)

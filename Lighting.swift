@@ -1,0 +1,74 @@
+import Metal
+import simd
+
+private struct Frame {
+    var camera, previous: Camera
+    var jitter, priorJitter: SIMD2<Float>
+    var number, sphereMesh: UInt32
+}
+
+final class Lighting {
+    let direct, pigment, air: MTLTexture
+    let surface, light, color: [MTLTexture]
+    let last: MTLBuffer
+    var number: UInt32 = 0
+    private var previous: Frame?
+
+    init(_ device: MTLDevice, _ output: MTLTexture, _ bytes: Int) {
+        func texture(_ format: MTLPixelFormat, _ scale: Int = 1) -> MTLTexture {
+            let d = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: format,
+                width: (output.width + scale - 1) / scale, height: (output.height + scale - 1) / scale,
+                mipmapped: false)
+            d.storageMode = .private
+            d.usage = [.shaderRead, .shaderWrite]
+            return device.makeTexture(descriptor: d)!
+        }
+        direct = texture(.rgba16Float)
+        air = texture(.rgba16Float, 8)
+        pigment = texture(.rgba8Unorm)
+        surface = [texture(.rgba16Float), texture(.rgba16Float)]
+        light = [texture(.rgba16Float, 2), texture(.rgba16Float, 2)]
+        color = [texture(.rgba8Unorm), texture(.rgba8Unorm)]
+        last = device.makeBuffer(length: bytes, options: .storageModePrivate)!
+    }
+
+    func encode(_ engine: Engine, _ cb: MTLCommandBuffer, _ image: MTLTexture, _ camera: Camera) {
+        let i = Int(number & 1)
+        let prev = 1 - i
+        let seq = SIMD2<Float>(0.75487766, 0.5698403) * Float(number % 128)
+        var frame = Frame(
+            camera: camera, previous: previous?.camera ?? camera,
+            jitter: seq - floor(seq) - 0.5, priorJitter: previous?.jitter ?? .zero, number: number,
+            sphereMesh: UInt32(engine.mesh + 1))
+        let e = engine.scene(cb)
+        e.setBytes(&frame, length: MemoryLayout<Frame>.stride, index: 6)
+        e.setBuffer(last, offset: 0, index: 7)
+        e.setTexture(direct, index: 0)
+        e.setTexture(surface[i], index: 1)
+        e.setTexture(pigment, index: 2)
+        e.setTexture(surface[prev], index: 3)
+        e.setTexture(light[prev], index: 4)
+        e.setTexture(light[i], index: 5)
+        e.setTexture(color[prev], index: 6)
+        e.setTexture(color[i], index: 7)
+        e.setTexture(image, index: 8)
+        func dispatch(_ p: MTLComputePipelineState, _ target: MTLTexture) {
+            e.setComputePipelineState(p)
+            e.dispatchThreads(
+                MTLSize(width: target.width, height: target.height, depth: 1),
+                threadsPerThreadgroup: MTLSize(width: 16, height: 8, depth: 1))
+        }
+        e.setTexture(air, index: 9)
+        dispatch(engine.draw, image)
+        dispatch(engine.mist, air)
+        dispatch(engine.bounce, light[i])
+        dispatch(engine.resolve, image)
+        e.endEncoding()
+        let copy = cb.makeBlitCommandEncoder()!
+        copy.copy(from: engine.instances, sourceOffset: 0, to: last, destinationOffset: 0, size: last.length)
+        copy.endEncoding()
+        previous = frame
+        number &+= 1
+    }
+}

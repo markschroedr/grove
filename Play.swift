@@ -4,9 +4,9 @@ import simd
 private final class Playground: MTKView, MTKViewDelegate {
     let sim: Engine
     var keys = Set<UInt16>()
-    var eye = V(7, 5, 10)
-    var yaw: Float = -0.611
-    var pitch: Float = -0.21
+    var eye = V(0.7, 2.92, 10.4)
+    var yaw: Float = -0.062
+    var pitch: Float = -0.072
     var hold = false, waiting = true, resetRequested = false
     var pointer = SIMD2<Float>.zero
     var elapsed = 0.0, lastTime = 0.0

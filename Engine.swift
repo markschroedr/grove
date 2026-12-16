@@ -11,6 +11,9 @@ struct Body {
     var velocity = F.zero
     var spin = F.zero
     var stats = F.zero
+    // Shape index relative to the first rigid mesh. The GPU uses the same
+    // index for its local probe bank, material and inverse inertia.
+    var shape: Int { Int(position.w) }
     var xyz: V { V(position.x, position.y, position.z) }
 }
 struct Parameters {
@@ -57,13 +60,15 @@ extension MTLCommandBuffer {
 final class Engine {
     let device: MTLDevice
     let queue: MTLCommandQueue
-    let vertices, offsets, fixed, mobile, bodies, probes, hits, delta: MTLBuffer
+    let vertices, offsets, instances, bodies, probes, hits, delta: MTLBuffer
     let shapes: [MTLAccelerationStructure]
-    let world, moving: MTLAccelerationStructure
-    let movingDesc: MTLInstanceAccelerationStructureDescriptor
+    let world: MTLAccelerationStructure
+    let worldDesc: MTLInstanceAccelerationStructureDescriptor
     let scratch: MTLBuffer
-    let trace, solve, advance, draw, grab: MTLComputePipelineState
-    let pick: MTLBuffer
+    let trace, solve, advance, draw, bounce, mist, resolve, grab: MTLComputePipelineState
+    var light: Lighting?
+    let pick, counts: MTLBuffer
+    let lanes = MTLSize(width: 128, height: 1, depth: 1)
     let count: Int
     var params: Parameters
     let mesh: Int
@@ -75,7 +80,8 @@ final class Engine {
         let q = d.makeCommandQueue()!
         queue = q
         let library = try d.makeLibrary(
-            source: String(contentsOfFile: "Grove.metal", encoding: .utf8), options: nil)
+            source: ["Grove.metal", "Light.metal"].map { try String(contentsOfFile: $0, encoding: .utf8) }
+                .joined(separator: "\n"), options: nil)
         func pipeline(_ name: String) throws -> MTLComputePipelineState {
             try d.makeComputePipelineState(function: library.makeFunction(name: name)!)
         }
@@ -83,19 +89,24 @@ final class Engine {
         solve = try pipeline("solve")
         advance = try pipeline("advance")
         draw = try pipeline("draw")
+        bounce = try pipeline("bounce")
+        mist = try pipeline("mist")
+        resolve = try pipeline("resolve")
         grab = try pipeline("grab")
         pick = d.buffer([F.zero, F.zero])
         let shapeSampler = try pipeline("sampleShape")
+        let compact = try pipeline("compact")
+        counts = d.makeBuffer(length: 2 * 4, options: .storageModePrivate)!
         count = release.count
         original = release
         params = Parameters(count: UInt32(release.count), grid: UInt32(grid))
-        let index = jungle.meshes.count - 1
+        let index = jungle.meshes.count - 2
         mesh = index
-        let inst = release.map { Instance(index, $0.xyz) }
-        fixed = d.buffer(jungle.instances)
-        mobile = d.buffer(inst)
+        let inst = release.map { Instance(index + $0.shape, $0.xyz) }
+        // One hierarchy for every ray. Only the leading instances move.
+        instances = d.buffer(inst + jungle.instances)
         bodies = d.buffer(release)
-        probes = d.makeBuffer(length: 12 * grid * grid * 32, options: .storageModePrivate)!
+        probes = d.makeBuffer(length: 2 * 12 * grid * grid * 32, options: .storageModePrivate)!
         hits = d.makeBuffer(length: count * 8 * 48, options: .storageModeShared)!
         delta = d.makeBuffer(length: count * 24, options: .storageModeShared)!
         var base = [UInt32]()
@@ -131,33 +142,37 @@ final class Engine {
             return make(desc)
         }
         shapes = blas
-        func top(_ instances: MTLBuffer) -> MTLInstanceAccelerationStructureDescriptor {
-            let desc = MTLInstanceAccelerationStructureDescriptor()
-            desc.instanceCount = instances.length / 64
-            desc.instanceDescriptorBuffer = instances
-            desc.instancedAccelerationStructures = blas
-            return desc
-        }
-        world = make(top(fixed))
-        let desc = top(mobile)
+        let desc = MTLInstanceAccelerationStructureDescriptor()
+        desc.instanceCount = instances.length / MemoryLayout<Instance>.stride
+        desc.instanceDescriptorBuffer = instances
+        desc.instancedAccelerationStructures = blas
         desc.usage = .refit
-        movingDesc = desc
-        moving = make(desc)
+        worldDesc = desc
+        world = make(desc)
         scratch = d.makeBuffer(
             length: max(256, d.accelerationStructureSizes(descriptor: desc).refitScratchBufferSize),
             options: .storageModePrivate)!
         let e = build.makeComputeCommandEncoder()!
-        e.setAccelerationStructure(blas[index], bufferIndex: 0)
-        e.setBuffer(probes, offset: 0, index: 1)
-        e.setBytes(&params, length: 16, index: 2)
-        e.dispatch(shapeSampler, grid * grid * 6)
+        for shape in 0..<2 {
+            e.setAccelerationStructure(blas[index + shape], bufferIndex: 0)
+            e.setBuffer(probes, offset: shape * 12 * grid * grid * 32, index: 1)
+            var local = params
+            if shape == 1 { local.extent = 1.01 }
+            e.setBytes(&local, length: 16, index: 2)
+            e.dispatch(shapeSampler, grid * grid * 6)
+        }
+        e.setComputePipelineState(compact)
+        e.setBuffer(probes, offset: 0, index: 0)
+        e.setBuffer(counts, offset: 0, index: 1)
+        e.dispatchThreadgroups(
+            MTLSize(width: 2, height: 1, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: compact.threadExecutionWidth, height: 1, depth: 1))
         e.endEncoding()
         let ms = build.finish()
         let total =
-            jungle.instances.reduce(0) { $0 + jungle.meshes[Int($1.mesh)].vertices.count / 3 } + count
-            * jungle.meshes[index].vertices.count / 3
+            (jungle.instances + inst).reduce(0) { $0 + jungle.meshes[Int($1.mesh)].vertices.count / 3 }
         logLine(
-            "\(d.name) | \(total) instanced triangles, \(all.count/3) unique, \(jungle.meshes[index].vertices.count/3) per body | \(release.count) bodies × \(6*grid*grid) chord casts at load | build \(Int(ms)) ms"
+            "\(d.name) | \(total) instanced triangles, \(all.count/3) unique, \(release.count) bodies | \(6*grid*grid) chord casts per shape at load | build \(Int(ms)) ms"
         )
     }
 
@@ -169,11 +184,12 @@ final class Engine {
         // Called only between runs, after outstanding frames finish.
         state.withUnsafeBytes { bodies.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
         memset(pick.contents(), 0, pick.length)
-        let out = mobile.contents().assumingMemoryBound(to: Instance.self)
+        light?.number = 0
+        let out = instances.contents().assumingMemoryBound(to: Instance.self)
         for i in state.indices {
             let b = state[i]
             let q = simd_quatf(vector: b.orientation)
-            var ins = Instance(mesh, b.xyz)
+            var ins = Instance(mesh + b.shape, b.xyz)
             let x = q.act(V(1, 0, 0))
             let y = q.act(up)
             let z = q.act(V(0, 0, 1))
@@ -189,7 +205,7 @@ final class Engine {
     func refit(_ cb: MTLCommandBuffer) {
         let e = cb.makeAccelerationStructureCommandEncoder()!
         e.refit(
-            sourceAccelerationStructure: moving, descriptor: movingDesc, destinationAccelerationStructure: nil,
+            sourceAccelerationStructure: world, descriptor: worldDesc, destinationAccelerationStructure: nil,
             scratchBuffer: scratch, scratchBufferOffset: 0)
         e.endEncoding()
     }
@@ -197,9 +213,7 @@ final class Engine {
         let e = cb.makeComputeCommandEncoder()!
         for b in shapes { e.useResource(b, usage: .read) }
         e.setAccelerationStructure(world, bufferIndex: 0)
-        e.setAccelerationStructure(moving, bufferIndex: 1)
-        e.setBuffer(fixed, offset: 0, index: 2)
-        e.setBuffer(mobile, offset: 0, index: 3)
+        e.setBuffer(instances, offset: 0, index: 3)
         e.setBuffer(vertices, offset: 0, index: 4)
         e.setBuffer(offsets, offset: 0, index: 5)
         return e
@@ -210,15 +224,17 @@ final class Engine {
         e.setBuffer(probes, offset: 0, index: 7)
         e.setBuffer(hits, offset: 0, index: 8)
         e.setBytes(&params, length: 16, index: 9)
+        e.setBuffer(counts, offset: 0, index: 10)
         e.setComputePipelineState(trace)
         e.dispatchThreadgroups(
             MTLSize(width: count, height: 1, depth: 1),
-            threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+            threadsPerThreadgroup: lanes)
         e.endEncoding()
     }
     func drag(_ cb: MTLCommandBuffer, _ eye: V, _ aim: V, _ held: Bool) {
         let e = scene(cb)
         e.setBuffer(bodies, offset: 0, index: 2)
+        e.setBytes(&params, length: 16, index: 1)
         e.setBuffer(pick, offset: 0, index: 3)
         var input = (F(eye, held ? 1 : 0), F(aim, params.dt))
         e.setBytes(&input, length: 32, index: 4)
@@ -235,7 +251,7 @@ final class Engine {
             e.setBuffer(hits, offset: 0, index: 1)
             e.setBytes(&params, length: 16, index: 3)
             e.dispatch(solve, count * 8)
-            e.setBuffer(mobile, offset: 0, index: 1)
+            e.setBuffer(instances, offset: 0, index: 1)
             e.setBuffer(hits, offset: 0, index: 3)
             var last: UInt32 = pass == 7 ? 1 : 0
             e.setBytes(&last, length: 4, index: 5)
@@ -245,14 +261,9 @@ final class Engine {
         refit(cb)
     }
     func render(_ cb: MTLCommandBuffer, _ image: MTLTexture, _ camera: Camera) {
-        let e = scene(cb)
-        var c = camera
-        e.setBytes(&c, length: 64, index: 6)
-        e.setTexture(image, index: 0)
-        e.setComputePipelineState(draw)
-        e.dispatchThreads(
-            MTLSize(width: image.width, height: image.height, depth: 1),
-            threadsPerThreadgroup: MTLSize(width: 16, height: 8, depth: 1))
-        e.endEncoding()
+        if light?.direct.width != image.width || light?.direct.height != image.height {
+            light = Lighting(device, image, count * MemoryLayout<Instance>.stride)
+        }
+        light!.encode(self, cb, image, camera)
     }
 }

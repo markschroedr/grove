@@ -16,13 +16,18 @@ let clear = args.contains("--clear")
 func release(_ count: Int) -> [Body] {
     var result = [Body(position: F(clear ? 0 : 1.03, 6, 0, 0))]
     var rng = Seed()
-    for i in 0..<(count - 1) {
+    for p in [V(-2.6, 0.98, 3.8), V(0, 0.98, 4.4), V(2.6, 0.98, 3.5)] where result.count < count {
+        result.append(Body(position: F(p, 1)))
+    }
+    for i in 0..<(count - result.count) {
         let col = i % 5
         let row = i / 5 % 3
         let level = i / 15
         let x = Float(col - 2) * 3.2 + 0.2 * rng.next()
         let z = -3.1 - Float(row) * 3.2
-        var b = Body(position: F(x, 11 + Float(row) * 1.32 + Float(level) * 1.54 + 0.45 * rng.next(), z, 0))
+        var b = Body(
+            position: F(
+                x, 11 + Float(row) * 1.32 + Float(level) * 2.4 + 0.25 * rng.next(), z, i % 4 == 1 ? 1 : 0))
         b.velocity = F(rng.next() - 0.5, -rng.next(), 1.7 + rng.next() * 2, 0)
         b.spin = F(rng.next() - 0.5, 0.2, rng.next() - 0.5, 0)
         result.append(b)
@@ -57,6 +62,10 @@ func percentiles(_ v: [Double]) -> String {
     let a = v.sorted()
     return String(format: "%.2f/%.2f ms", a[a.count / 2], a[Int(Double(a.count) * 0.95)])
 }
+func smooth(_ lo: Float, _ hi: Float, _ x: Float) -> Float {
+    let v = min(1, max(0, (x - lo) / (hi - lo)))
+    return v * v * (3 - 2 * v)
+}
 func movie(_ frames: Int) {
     let w = option("--width", 1920)
     let h = w * 9 / 16
@@ -67,6 +76,7 @@ func movie(_ frames: Int) {
     let image = device.makeTexture(descriptor: desc)!
     let save = args.contains("--save")
     let fly = args.contains("--fly")
+    let showcase = args.contains("--light")
     var gpu = [Double]()
     var wall = [Double]()
     var bytes = [UInt8](repeating: 0, count: w * h * 4)
@@ -75,10 +85,19 @@ func movie(_ frames: Int) {
             let start = CACurrentMediaTime()
             let cb = engine.queue.makeCommandBuffer()!
             let t = Float(frame) / 30
-            let frozen = args.contains("--frozen") || (fly && frame < 90)
+            let frozen = args.contains("--frozen") || (fly && frame < 90) || (showcase && frame < 96)
             if !frozen { for _ in 0..<4 { engine.step(cb) } }
             let camera: Camera
-            if fly {
+            if showcase {
+                // Skim the three metals, pull back for the drop and arc around the pile.
+                let a = smooth(0, 4.7, t)
+                let b = smooth(4.5, 11, t)
+                let eye = V(-3.9 + 9.5 * a - 11 * b, 1.52 + 2.45 * a + 1.7 * b, 7.3 + 4.3 * a + 2.5 * b)
+                let target = V(
+                    -1.85 + 2.65 * a, 1.05 + 3.8 * smooth(2, 4, t) - 3.5 * smooth(4, 5.6, t),
+                    4.2 - 4.3 * a + 1.6 * b)
+                camera = Camera(from: eye, to: target, lens: 1.88)
+            } else if fly {
                 let f = max(0, 1 - t / 3)
                 let eye = V(6 + 30 * f * f, 4.7 + 62 * f * f, 9 + 90 * f * f)
                 camera = Camera(from: eye, to: V(0, 2.3 + 6 * f, -15 * f))
