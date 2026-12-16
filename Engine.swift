@@ -71,6 +71,7 @@ final class Engine {
     let scratch: MTLBuffer
     let trace, solve, advance, draw, bounce, mist, resolve, grab: MTLComputePipelineState
     let heat: MTLComputePipelineState?
+    let finishes: MTLTexture?
     var light: Lighting?
     var spotlight = false
     var cloth: Drapery?
@@ -159,6 +160,7 @@ final class Engine {
         vertices = vertexBuffer
         offsets = d.buffer(base)
         let build = q.makeCommandBuffer()!
+        finishes = court ? try Lighting.finishes(build, pipeline("carve")) : nil
         func make(_ desc: MTLAccelerationStructureDescriptor) -> MTLAccelerationStructure {
             let sizes = d.accelerationStructureSizes(descriptor: desc)
             let storage = d.makeAccelerationStructure(size: sizes.accelerationStructureSize)!

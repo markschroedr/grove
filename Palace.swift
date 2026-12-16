@@ -8,10 +8,27 @@ private let porphyry = V(0.245, 0.139, 0.087)
 private let bronze = V(2.42, 0.234, 0.094)
 private let gilt = V(2.89, 0.54, 0.15)
 private let iron = V(2.132, 0.105, 0.081)
+private let oak = V(0.13, 0.049, 2.017)  // Timber tag in blue.
 private let X = V(1, 0, 0)
 private let Z = V(0, 0, 1)
 
 extension Mesh {
+    // Positive integer tags in the spare vertex channel: alloy and a
+    // 10+10 bit octahedral shading normal. The ray triangles stay unchanged.
+    private mutating func polish(_ begin: Int, _ tint: V, _ normal: (V) -> V) {
+        guard tint.x > 2 else { return }
+        let kind = tint == iron ? 1 : (tint == bronze ? 2 : 3)
+        for i in begin..<vertices.count {
+            let v = vertices[i]
+            let a = normal(V(v.x, v.y, v.z))
+            let b = a / (abs(a.x) + abs(a.y) + abs(a.z))
+            let x = b.z >= 0 ? b.x : (1 - abs(b.y)) * (b.x < 0 ? -1 : 1)
+            let y = b.z >= 0 ? b.y : (1 - abs(b.x)) * (b.y < 0 ? -1 : 1)
+            let code = (kind << 20) | (Int(x * 511.5 + 512) << 10) | Int(y * 511.5 + 512)
+            vertices[i].w = Float(code)
+        }
+    }
+
     // Surface of revolution about the vertical. Profiles may turn back
     // inside themselves to give pots a wall, lip and hollow interior.
     private mutating func lathe(
@@ -24,12 +41,37 @@ extension Mesh {
                 return p + V(cos(t), 0, sin(t)) * (r + ribs * cos(t * 16)) + up * h
             }
             for k in 1..<profile.count {
+                let start = vertices.count
                 quad(point(i, k - 1), point(i, k), point(i + 1, k), point(i + 1, k - 1), tint)
+                if tint.x > 2 {
+                    func slope(_ j: Int) -> SIMD2<Float> {
+                        let (r, h) = profile[j]
+                        let (a, b) = profile[j - 1]
+                        return normalize(SIMD2(h - b, a - r))
+                    }
+                    let face = slope(k)
+                    func corner(_ j: Int) -> SIMD2<Float> {
+                        guard j > 0 && j < profile.count else { return face }
+                        let other = slope(j)
+                        return dot(face, other) > 0.77 ? face + other : face
+                    }
+                    let lower = corner(k - 1)
+                    let upper = corner(k + 1)
+                    let a = point(i, k - 1)
+                    let b = point(i, k)
+                    polish(start, tint) { pos in
+                        let d = pos - p
+                        let radial = unit(V(d.x, 0, d.z))
+                        let v = abs(pos.y - a.y) < abs(pos.y - b.y) ? lower : upper
+                        return radial * v.x + up * v.y
+                    }
+                }
             }
         }
     }
 
     private mutating func oval(_ p: V, _ a: V, _ b: V, _ c: V, _ tint: V, _ n: Int = 12) {
+        let start = vertices.count
         func v(_ i: Int, _ k: Int) -> V {
             let t = tau * Float(i % n) / Float(n)
             let h = Float.pi * (Float(k) / Float(n / 2) - 0.5)
@@ -41,18 +83,35 @@ extension Mesh {
                 if j + 1 < n / 2 { face(v(i + 1, j), v(i, j + 1), v(i + 1, j + 1), tint) }
             }
         }
+        let x = a / simd_length_squared(a)
+        let y = b / simd_length_squared(b)
+        let z = c / simd_length_squared(c)
+        polish(start, tint) { pos in
+            let d = pos - p
+            return x * dot(x, d) + y * dot(y, d) + z * dot(z, d)
+        }
     }
 
     private mutating func link(_ p: V, _ a: V, _ b: V, _ r: Float, _ tint: V, _ n: Int = 16) {
+        let segments = r > 0.014 ? 10 : 6
+        let start = vertices.count
         let w = unit(cross(a, b))
         func v(_ i: Int, _ j: Int) -> V {
             let t = tau * Float(i % n) / Float(n)
-            let u = tau * Float(j % 6) / 6
+            let u = tau * Float(j % segments) / Float(segments)
             let radial = unit(a * cos(t) + b * sin(t))
             return p + a * cos(t) + b * sin(t) + (radial * cos(u) + w * sin(u)) * r
         }
         for i in 0..<n {
-            for j in 0..<6 { quad(v(i, j), v(i + 1, j), v(i + 1, j + 1), v(i, j + 1), tint) }
+            for j in 0..<segments { quad(v(i, j), v(i + 1, j), v(i + 1, j + 1), v(i, j + 1), tint) }
+        }
+        let x = unit(a)
+        let y = unit(b)
+        polish(start, tint) { pos in
+            let d = pos - p
+            let radial = x * dot(d, x) + y * dot(d, y)
+            let onRing = radial / length(SIMD2(dot(d, x) / length(a), dot(d, y) / length(b)))
+            return d - onRing
         }
     }
 
@@ -166,20 +225,25 @@ extension Mesh {
                 (0.01, -0.29), (0.17, -0.27), (0.32, -0.20), (0.45, -0.09), (0.52, 0.045),
                 (0.56, 0.115), (0.56, 0.15), (0.50, 0.15), (0.465, 0.055), (0.40, -0.07),
                 (0.29, -0.145), (0.005, -0.18),
-            ], iron, 64)
+            ], iron, 112)
         for (r, h): (Float, Float) in [(0.32, -0.196), (0.52, 0.036), (0.55, 0.106), (0.565, 0.148)] {
-            link(p + up * h, X * r, Z * r, 0.016, bronze, 64)
+            link(p + up * h, X * r, Z * r, 0.016, bronze, 112)
         }
         for i in 0..<36 {
             let a = tau * Float(i) / 36
             let out = V(cos(a), 0, sin(a))
-            oval(p + out * 0.54 + up * 0.074, cross(up, out) * 0.024, up * 0.023, out * 0.021, gilt, 8)
+            let tangent = cross(up, out)
+            let leaf = out * 0.066 + up * 0.108
+            oval(
+                p + out * 0.437 - up * 0.107, tangent * 0.025, leaf, unit(cross(tangent, leaf)) * 0.013,
+                bronze, 12)
+            oval(p + out * 0.54 + up * 0.074, cross(up, out) * 0.024, up * 0.023, out * 0.021, gilt, 16)
         }
         for j in 0..<3 {
             let t = Float(j) * tau / 3
             let out = V(cos(t), 0, sin(t))
             let tangent = cross(up, out)
-            link(p + out * 0.59 + up * 0.058, out * 0.137, up * 0.136, 0.028, iron)
+            link(p + out * 0.59 + up * 0.058, out * 0.137, up * 0.136, 0.028, iron, 36)
             let a = p + out * 0.60 + up * 0.194
             let b = p + up * 1.79
             let d = unit(b - a)
@@ -244,7 +308,7 @@ extension Mesh {
 
     static func pail() -> Mesh {
         var m = Mesh()
-        let wood = V(0.35, 0.158, 0.053)
+        let wood = V(0.46, 0.233, 0.088)
         m.lathe(
             .zero,
             [(0.001, -1.69), (1.41, -1.69), (1.78, 1.58), (1.58, 1.58), (1.21, -1.42), (0.001, -1.42)],
@@ -253,8 +317,18 @@ extension Mesh {
             let r = 1.61 + h * 0.114
             m.lathe(
                 .zero,
-                [(r - 0.05, h - 0.05), (r + 0.035, h - 0.05), (r + 0.035, h + 0.05), (r - 0.05, h + 0.05)],
-                iron, 36)
+                [
+                    (r - 0.05, h - 0.05), (r + 0.023, h - 0.05), (r + 0.039, h - 0.034),
+                    (r + 0.039, h + 0.034), (r + 0.023, h + 0.05), (r - 0.05, h + 0.05),
+                ],
+                iron, 72)
+            for i in 0..<18 {
+                let a = tau * (Float(i) + 0.25) / 18
+                let radial = V(cos(a), 0, sin(a))
+                m.oval(
+                    radial * (r + 0.035) + up * h, cross(up, radial) * 0.034, up * 0.034,
+                    radial * 0.019, bronze, 10)
+            }
         }
         for i in 0..<24 {
             func point(_ j: Int) -> V {
@@ -274,7 +348,7 @@ extension Mesh {
         block(p + up * 1.52, V(0.074, 1.52, 1.06), porphyry)
         for k in -6...5 {
             let v = p + Z * ((Float(k) + 0.5) * 0.156) + n * 0.095
-            block(v + up * 1.454, V(0.04, 1.45, 0.076), V(0.13, 0.049, 0.017))
+            block(v + up * 1.454, V(0.04, 1.45, 0.076), oak)
             for h: Float in [0.33, 1.38, 2.52] {
                 log(v + n * 0.04 + up * h, v + n * 0.086 + up * h, 0.025, 0.019, gilt, 8)
             }

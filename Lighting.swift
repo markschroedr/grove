@@ -34,6 +34,32 @@ final class Lighting {
         last = device.makeBuffer(length: bytes, options: .storageModePrivate)!
     }
 
+    // Cache the procedurally cut limestone and embroidery once per scene.
+    // The same filtered surface is available to primary, bounce and reflection rays.
+    static func finishes(_ cb: MTLCommandBuffer, _ kernel: MTLComputePipelineState) -> MTLTexture {
+        let side = 2048
+        let d = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba8Unorm, width: side, height: side, mipmapped: true)
+        d.textureType = .type2DArray
+        d.arrayLength = 2
+        d.storageMode = .private
+        d.usage = [.shaderRead, .shaderWrite]
+        let result = cb.device.makeTexture(descriptor: d)!
+        let e = cb.makeComputeCommandEncoder()!
+        e.setComputePipelineState(kernel)
+        e.setTexture(result, index: 0)
+        // Each group shares a one-texel halo for the relief gradients.
+        let groups = (side + 13) / 14
+        e.dispatchThreadgroups(
+            MTLSize(width: groups, height: groups, depth: d.arrayLength),
+            threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
+        e.endEncoding()
+        let blit = cb.makeBlitCommandEncoder()!
+        blit.generateMipmaps(for: result)
+        blit.endEncoding()
+        return result
+    }
+
     func encode(_ engine: Engine, _ cb: MTLCommandBuffer, _ image: MTLTexture, _ camera: Camera) {
         let i = Int(number & 1)
         let prev = 1 - i
@@ -62,6 +88,7 @@ final class Lighting {
                 threadsPerThreadgroup: MTLSize(width: 16, height: 8, depth: 1))
         }
         e.setTexture(air, index: 9)
+        if let finishes = engine.finishes { e.setTexture(finishes, index: 10) }
         dispatch(engine.draw, image)
         dispatch(engine.mist, air)
         dispatch(engine.bounce, light[i])

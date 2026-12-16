@@ -57,6 +57,10 @@ struct Scene {
     device const float4 *vertices;
     device const uint *offset;
     uint sphereMesh;
+    #if COURT
+    Finishes finishes;
+    float cone;
+    #endif
 
     float3 sunlightThrough(float3 pos,float3 l,float bias) const {
         Tracer t; t.assume_geometry_type(geometry_type::triangle);
@@ -80,8 +84,18 @@ struct Scene {
         s.distance=h.distance;
         s.pos=r.origin+h.distance*r.direction;
         s.base=float3(v[0].w,v[1].w,v[2].w);
-        s.n=normalize(ins.matrix()*normal(v));
+        float3 meshN=normal(v);
+        #if COURT
+        if(v[0].w>=1048576) {
+            float2 b=h.triangle_barycentric_coord;
+            meshN=normalize(decodeNormal(v[0].w)*(1-b.x-b.y)+decodeNormal(v[1].w)*b.x+decodeNormal(v[2].w)*b.y);
+        }
+        #endif
+        s.n=normalize(ins.matrix()*meshN);
         s.rough=0.82;
+        #if COURT
+        float pixel=detailed ? cone*h.distance*rsqrt(max(0.08f,abs(dot(s.n,r.direction)))) : 0.008f;
+        #endif
         if(rigid) {
             float3 p=s.pos-float3(ins.p);
             if(ins.mesh==sphereMesh || ins.mask==4) {
@@ -100,17 +114,24 @@ struct Scene {
                     float hot=saturate(0.11f+0.64f*mu+0.32f*(fleck-0.5f));
                     s.base=mix(float3(1.95,0.266,0.012),float3(13.6,4.55,0.59),hot*hot);
                 }
+            #if COURT
             } else if(ins.mesh==sphereMesh+1) {
                 s.metal=1; s.rough=0.07;
             } else if(ins.mesh==sphereMesh+2) {
                 float3 local=transpose(ins.matrix())*p;
+                float3 axis=meshN;
                 if(s.base.r>2) {
-                    s.base.r-=2;s.metal=0.77;s.rough=0.31;
+                    alloy(local,pixel,s.base,axis,s.metal,s.rough);
                 } else {
-                    float angle=atan2(local.x,local.z)*5.729578f;
-                    s.base*=0.48f+0.46f*noise(float2(angle*14,local.y*4));
-                    s.base*=smoothstep(0.0f,0.044f,fract(angle))+0.18f;
+                    float angle=atan2(local.z,local.x);
+                    float plank=angle*5.729578f;
+                    float3 across=float3(-sin(angle),0,cos(angle));
+                    bool end=abs(axis.y)>0.88f;
+                    float2 st=end ? local.xz : float2(plank*0.058f,local.y);
+                    timber(st,end ? local.x/0.058f : plank,0.058f,across,pixel,end,s.base,axis,s.rough);
                 }
+                s.n=normalize(ins.matrix()*axis);
+            #endif
             } else {
                 float3 local=transpose(ins.matrix())*p/BODY_SCALE;
                 float2 radial=normalize(local.xz);
@@ -119,9 +140,15 @@ struct Scene {
                 s.n=normalize(ins.matrix()*float3(radial.x*grad.x,grad.y,radial.y*grad.x));
                 #if COURT
                 uint tone=h.instance_id%4;
-                s.base=tone==0 ? float3(0.68,0.018,0.025):tone==1 ? float3(0.015,0.13,0.8):
-                    tone==2 ? float3(0.025,0.55,0.071) : float3(0.91,0.61,0.03);
-                s.rough=0.37;
+                // Coloured vitreous glaze over a mottled mineral body.
+                float2 st=local.xz+local.y*float2(0.41f,-0.73f);
+                float fleck=noise(st*32+noise(st*8));
+                float marble=noise(st*4.2f+fleck*0.36f);
+                s.base=tone==0 ? float3(0.43,0.008,0.013):tone==1 ? float3(0.01,0.056,0.41):
+                    tone==2 ? float3(0.009,0.236,0.065) : float3(0.62,0.271,0.014);
+                s.base*=0.56f+0.69f*marble+0.21f*fleck;
+                s.base+=float3(0.036,0.029,0.018)*smoothstep(0.71f,0.84f,marble);
+                s.rough=0.145f+0.092f*fleck;
                 #else
                 bool gold=s.base.y>0.3f;
                 s.metal=gold?0.98f:0.1f; s.rough=gold?0.22f:0.46f;
@@ -140,7 +167,9 @@ struct Scene {
         #if COURT
         } else {
             s.cloth=v[0].w<0;
-            palaceSurface(v,h.triangle_barycentric_coord,h.primitive_id,s.pos,ins.mesh==1,detailed,s.distance,s.base,s.n,s.metal,s.rough);
+            if(dot(s.n,r.direction)>0) s.n=-s.n;
+            palaceSurface(finishes,v,h.triangle_barycentric_coord,h.primitive_id,s.pos,ins.mesh==1,detailed,
+                          pixel,s.base,s.n,s.metal,s.rough);
         #else
         } else if(s.base.g>s.base.r*1.35f) {
             s.leaf=1;
@@ -189,6 +218,12 @@ float3 sunlight(thread const Scene &scene,Surface s,float3 view,float3 l) {
     if(s.luminous) return s.base;
     float nl=dot(s.n,l);
     float transmitted=s.leaf*max(0.0f,-nl);
+    #if COURT
+    if(s.cloth) {
+        // Thin dyed fabric transmits the sun; relief in the metallic yarn blocks it.
+        transmitted=max(-nl,0.0f)*0.34f*(1-s.metal);
+    }
+    #endif
     if(nl<=0 && transmitted<=0) return 0;
     float3 light=scene.sunlightThrough(s.pos,l,0.001f+s.distance*0.00002f);
     if(light.g==0) return 0;
@@ -200,6 +235,12 @@ float3 sunlight(thread const Scene &scene,Surface s,float3 view,float3 l) {
     float a2=square(square(max(0.11f,s.rough)));
     float D=a2/square(nh*nh*(a2-1)+1);
     float V=0.5f/max(0.001f,nl*sqrt(nv*nv*(1-a2)+a2)+nv*sqrt(nl*nl*(1-a2)+a2));
+    #if COURT
+    if(s.cloth) {
+        float grazing=powr(1-saturate(dot(view,h)),4.0f);
+        diffuse+=sqrt(s.base)*(0.046f+grazing)*nl*(1-s.metal);
+    }
+    #endif
     return daylight*light*(diffuse+fresnel(s,dot(view,h))*min(38.0f,D*V*nl));
 }
 float3 environment(Surface s) {
@@ -245,6 +286,17 @@ float3 specularPath(thread const Scene &scene, Surface s, float3 d, float2 xi, b
         } else {
             energy*=fresnel(s,-dot(s.n,d));
             float blur=0.36f*square(s.rough);
+            #if COURT
+            if(s.metal>0 && s.rough>0.15f) {
+                // Approximate the wide part of the reflection lobe with diffuse
+                // courtyard light. Reserve a sharp ray for the polished fraction.
+                float broad=smoothstep(0.17f,0.64f,s.rough)*0.90f;
+                radiance+=energy*mix(float3(0.124,0.086,0.063),float3(0.22,0.26,0.32),
+                                     saturate(s.n.y*0.5f+0.5f))*broad;
+                energy*=1-broad;
+                blur=0.77f*square(s.rough);
+            }
+            #endif
             float3 spread=float3(xi-0.5f,fract(xi.x*5)-0.5f);
             d=normalize(reflect(d,s.n)+blur*spread);
         }
@@ -268,9 +320,16 @@ kernel void draw(instance_acceleration_structure world [[buffer(0)]],
                  texture2d<half,access::write> direct [[texture(0)]],
                  texture2d<half,access::write> surface [[texture(1)]],
                  texture2d<half,access::write> pigment [[texture(2)]],
+                   #if COURT
+                   Finishes finishes [[texture(10)]],
+                   #endif
                  uint2 xy [[thread_position_in_grid]]) {
-    Scene scene={world,instances,vertices,offset,f.sphereMesh};
     float2 size=float2(direct.get_width(),direct.get_height());
+    Scene scene={world,instances,vertices,offset,f.sphereMesh
+        #if COURT
+        , finishes, 2.0f/(size.y*length(f.camera.forward.xyz))
+        #endif
+    };
     float3 d=direction(float2(xy),size,f);
     Surface s=scene.trace(ray(f.camera.eye.xyz,d,0.025f,1200.0f),true);
     float3 c=sky(d);
@@ -325,7 +384,15 @@ kernel void draw(instance_acceleration_structure world [[buffer(0)]],
             float light=saturate(dot(-d,s.n))*falloff;
             c+=float3(13.5,11.8,9.7)*light*(s.base*(1-0.92f*s.metal)+0.012f);
         }
-        if((s.metal>0.8f || s.glass) && !s.luminous) c+=specularPath(scene,s,d,xi,false);
+        #if COURT
+        // Smooth glazes and the polished traffic lane also reflect the real court.
+        if(!s.luminous && !s.cloth && (s.metal>0 || s.rough<0.44f)) {
+            float gloss=s.metal>0 ? s.metal : 1-smoothstep(0.32f,0.44f,s.rough);
+            c+=gloss*specularPath(scene,s,d,xi,false);
+        }
+        #else
+        if(s.metal>0.8f || s.glass) c+=specularPath(scene,s,d,xi,false);
+        #endif
         if(s.glass) {
             c+=specularPath(scene,s,d,xi,true);
             s.metal=1; // Fully resolved here; exclude from diffuse reconstruction.
@@ -369,6 +436,9 @@ kernel void bounce(instance_acceleration_structure world [[buffer(0)]],
                    texture2d<half,access::read> oldSurface [[texture(3)]],
                    texture2d<half,access::read> oldLight [[texture(4)]],
                    texture2d<half,access::write> light [[texture(5)]],
+                   #if COURT
+                   Finishes finishes [[texture(10)]],
+                   #endif
                    uint2 xy [[thread_position_in_grid]]) {
     uint2 pixel=xy*2;
     float2 size=float2(surface.get_width(),surface.get_height());
@@ -384,7 +454,11 @@ kernel void bounce(instance_acceleration_structure world [[buffer(0)]],
     // Normal + uniform sphere, normalized, is cosine weighted.
     float2 a=float2(cos(phi),sin(phi))*sqrt(max(0.0f,1-z*z));
     float3 l=normalize(n+float3(a,z));
-    Scene scene={world,instances,vertices,offset,f.sphereMesh};
+    Scene scene={world,instances,vertices,offset,f.sphereMesh
+        #if COURT
+        , finishes, 2.0f/(size.y*length(f.camera.forward.xyz))
+        #endif
+    };
     Surface source=scene.trace(ray(pos,l,0.003f+hit.w*0.0004f,30.0f),false);
     float3 c;
     if(source.distance>0) {
@@ -491,6 +565,23 @@ kernel void resolve(constant Frame &f [[buffer(6)]],
     float3 n=hit.xyz;
     float4 base=float4(pigment.read(xy)), source=float4(direct.read(xy));
     float3 color=source.xyz;
+    #if COURT
+    // Filter the noisy reflection on cast metal, never mirror props or glass.
+    // Fractional metallic coverage distinguishes the alloys from polished props.
+    if(base.w>0.58f && base.w<1.0f) {
+        float total=1;
+        for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++) {
+            if(x==0 && y==0) continue;
+            uint2 p=uint2(clamp(int2(xy)+int2(x,y),int2(0),int2(size)-1));
+            float4 ref=float4(surface.read(p));
+            float w=saturate(21*dot(ref.xyz,n)-20)*saturate(1-abs(ref.w-hit.w)/(0.003f+hit.w*0.004f));
+            w*=saturate(1-abs(float(pigment.read(p).w)-base.w)*5);
+            color+=w*float3(direct.read(p).xyz);
+            total+=w;
+        }
+        color/=total;
+    }
+    #endif
     if(hit.w>0) {
         float3 d=direction(float2(xy),size,f);
         float3 pos=f.camera.eye.xyz+d*hit.w;
