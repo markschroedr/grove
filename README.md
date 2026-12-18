@@ -68,3 +68,7 @@ To encode the loop, install FFmpeg with VideoToolbox support and run:
   -vf 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p' -colorspace bt709 -color_primaries bt709 -color_trc bt709 \
   -c:v h264_videotoolbox -b:v 32M -g 120 -movflags +faststart -metadata comment="Inspired by Olivier St-Laurent" Grove.mp4
 ```
+
+## License
+
+[MIT](LICENSE)
