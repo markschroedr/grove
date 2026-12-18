@@ -314,15 +314,20 @@ final class Engine {
     }
     func detect(_ cb: MTLCommandBuffer) {
         windows.encode(self, cb)
+        traceContacts(cb, trace, hits)
+    }
+    func traceContacts(
+        _ cb: MTLCommandBuffer, _ kernel: MTLComputePipelineState, _ output: MTLBuffer, offset: Int = 0
+    ) {
         let e = scene(cb)
         e.setBuffer(windows.active, offset: 0, index: 11)
         e.setBuffer(windows.totals, offset: 0, index: 12)
         e.setBuffer(bodies, offset: 0, index: 6)
         e.setBuffer(probes, offset: 0, index: 7)
-        e.setBuffer(hits, offset: 0, index: 8)
+        e.setBuffer(output, offset: offset, index: 8)
         e.setBytes(&params, length: 16, index: 9)
         e.setBuffer(counts, offset: 0, index: 10)
-        e.setComputePipelineState(trace)
+        e.setComputePipelineState(kernel)
         e.dispatchThreadgroups(
             MTLSize(width: count, height: 1, depth: 1),
             threadsPerThreadgroup: lanes)

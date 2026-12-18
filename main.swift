@@ -159,7 +159,9 @@ func movie(
         "\(states.count) bodies, static \(Int(stat.x)), mutual \(Int(stat.y)), max probe depth \(states.map{$0.stats.z}.max()!), lowest y \(states.map{$0.position.y}.min()!), mean speed \(states.map{simd_length($0.velocity)}.reduce(0,+)/Float(states.count))"
     )
 }
-if args.contains("--reel") {
+if args.contains("--benchmark") {
+    try benchmark(device)
+} else if args.contains("--reel") {
     // 240 s at 60 fps, two native simulation steps per frame. Never interpolate frames.
     func part(_ scene: Demo?, _ shots: [Shot], seconds: Int, from: Float = 0, releaseAt: Float = 0) {
         autoreleasepool {

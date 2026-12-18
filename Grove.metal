@@ -110,6 +110,14 @@ kernel void contacts(instance_acceleration_structure world [[buffer(0)]],
     Contact found={}; uint rank=0, slot=0;
     uint shape=uint(body.position.w), end=counts[shape];
     device const Probe *bank=probes+shape*p.grid*p.grid*12;
+    #if defined(SWEEP)
+    // Benchmark controls: same bank, lane order, traversal and reduction.
+    // The body-gated control is given the broad phase result for free.
+    #if SWEEP == 2
+    if(totals[id].w==0) return;
+    #endif
+    for(uint i=lane;i<end;i+=width) {
+    #else
     // Bit k of lane L's word represents original ray L+128*k. Visiting
     // low bits first keeps even equal-depth winners identical to a full scan.
     uint words=((p.grid*p.grid*12+4095)/4096)*128;
@@ -123,6 +131,7 @@ kernel void contacts(instance_acceleration_structure world [[buffer(0)]],
         if(!mask) break;
         uint i=base-4096+width*ctz(mask);
         mask &= mask-1;
+    #endif
         Probe pr=bank[i]; float len=pr.start.w;
         float3 o=body.position.xyz+turn(body.orientation,pr.start.xyz);
         float3 d=turn(body.orientation,pr.travel.xyz);
