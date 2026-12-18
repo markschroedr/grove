@@ -9,7 +9,7 @@ private struct Frame {
 }
 
 final class Lighting {
-    let direct, pigment, air: MTLTexture
+    let direct, pigment, air, current: MTLTexture
     let surface, light, color: [MTLTexture]
     let last: MTLBuffer
     var number: UInt32 = 0
@@ -26,6 +26,7 @@ final class Lighting {
             return device.makeTexture(descriptor: d)!
         }
         direct = texture(.rgba16Float)
+        current = texture(.rgba8Unorm)
         air = texture(.rgba16Float, 8)
         pigment = texture(.rgba8Unorm)
         surface = [texture(.rgba16Float), texture(.rgba16Float)]
@@ -89,10 +90,12 @@ final class Lighting {
         }
         e.setTexture(air, index: 9)
         if let finishes = engine.finishes { e.setTexture(finishes, index: 10) }
+        e.setTexture(current, index: 11)
         dispatch(engine.draw, image)
         dispatch(engine.mist, air)
         dispatch(engine.bounce, light[i])
         dispatch(engine.resolve, image)
+        dispatch(engine.reconstruct, image)
         if let heat = engine.heat { dispatch(heat, image) }
         e.endEncoding()
         let copy = cb.makeBlitCommandEncoder()!

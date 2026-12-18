@@ -25,6 +25,11 @@ float noise(float2 p) {
     return mix(mix(hash2(a),hash2(a+float2(1,0)),f.x),
                mix(hash2(a+float2(0,1)),hash2(a+1),f.x),f.y);
 }
+// Value noise tends to its mean once a pixel covers several lattice cells.
+float filteredNoise(float2 p, float frequency, float width) {
+    float gain=1-smoothstep(0.35f,1.4f,frequency*width);
+    return gain>0 ? mix(0.5f,noise(p*frequency),gain) : 0.5f;
+}
 float2 sequence(uint2 pixel, uint frame) {
     float h=fract(52.982f*fract(dot(float2(pixel),float2(0.06711056f,0.00583715f))));
     return fract(float2(h,hash2(float2(pixel)))+float2(0.75487766f,0.5698403f)*float(frame%1024));
@@ -57,9 +62,9 @@ struct Scene {
     device const float4 *vertices;
     device const uint *offset;
     uint sphereMesh;
+    float cone;
     #if COURT
     Finishes finishes;
-    float cone;
     #endif
 
     float3 sunlightThrough(float3 pos,float3 l,float bias) const {
@@ -93,9 +98,7 @@ struct Scene {
         #endif
         s.n=normalize(ins.matrix()*meshN);
         s.rough=0.82;
-        #if COURT
         float pixel=detailed ? cone*h.distance*rsqrt(max(0.08f,abs(dot(s.n,r.direction)))) : 0.008f;
-        #endif
         if(rigid) {
             float3 p=s.pos-float3(ins.p);
             if(ins.mesh==sphereMesh || ins.mask==4) {
@@ -178,8 +181,8 @@ struct Scene {
         } else if(ins.mesh==0) {
             float2 st=s.pos.xz+s.pos.y*float2(0.56,0.8);
             float coarse=noise(st*0.84f);
-            float grain=noise(st*5.6f);
-            float wear=0.55f*coarse+0.28f*grain+0.17f*noise(st*26);
+            float grain=filteredNoise(st,5.6f,pixel);
+            float wear=0.55f*coarse+0.28f*grain+0.17f*filteredNoise(st,26.0f,pixel);
             bool ground=s.pos.y<0 && s.n.y>0.95f;
             if(ground) {
                 s.base=mix(float3(0.03,0.05,0.013),float3(0.34,0.233,0.143),smoothstep(0.26f,0.63f,wear));
@@ -195,14 +198,14 @@ struct Scene {
                 s.base*=1-0.65f*smoothstep(0.472f,0.497f,max(edge.x,edge.y));
             }
             if(detailed) {
-                float grit=noise(st*110);
+                float grit=filteredNoise(st,110.0f,pixel);
                 s.base*=0.36f+0.66f*wear+0.48f*grit;
-                s.n=normalize(s.n+float3(grit-0.5f,grain-0.5f,noise(st*75)-0.5f)*0.19f);
+                s.n=normalize(s.n+float3(grit-0.5f,grain-0.5f,filteredNoise(st,75.0f,pixel)-0.5f)*0.19f);
             }
         } else {
             float3 p=s.pos-float3(ins.p);
             float2 bark=float2(p.x+p.z*0.81f,p.y*0.135f);
-            s.base*=0.46f+0.38f*noise(bark*19.0f)+0.21f*noise(bark*67.0f);
+            s.base*=0.46f+0.38f*filteredNoise(bark,19.0f,pixel)+0.21f*filteredNoise(bark,67.0f,pixel);
         #endif
         }
         if(dot(s.n,r.direction)>0) s.n=-s.n;
@@ -325,9 +328,9 @@ kernel void draw(instance_acceleration_structure world [[buffer(0)]],
                    #endif
                  uint2 xy [[thread_position_in_grid]]) {
     float2 size=float2(direct.get_width(),direct.get_height());
-    Scene scene={world,instances,vertices,offset,f.sphereMesh
+    Scene scene={world,instances,vertices,offset,f.sphereMesh,2.0f/(size.y*length(f.camera.forward.xyz))
         #if COURT
-        , finishes, 2.0f/(size.y*length(f.camera.forward.xyz))
+        , finishes
         #endif
     };
     float3 d=direction(float2(xy),size,f);
@@ -454,9 +457,9 @@ kernel void bounce(instance_acceleration_structure world [[buffer(0)]],
     // Normal + uniform sphere, normalized, is cosine weighted.
     float2 a=float2(cos(phi),sin(phi))*sqrt(max(0.0f,1-z*z));
     float3 l=normalize(n+float3(a,z));
-    Scene scene={world,instances,vertices,offset,f.sphereMesh
+    Scene scene={world,instances,vertices,offset,f.sphereMesh,2.0f/(size.y*length(f.camera.forward.xyz))
         #if COURT
-        , finishes, 2.0f/(size.y*length(f.camera.forward.xyz))
+        , finishes
         #endif
     };
     Surface source=scene.trace(ray(pos,l,0.003f+hit.w*0.0004f,30.0f),false);
@@ -548,19 +551,14 @@ float3 film(float3 x) {
     return powr(c,float3(1/2.2f));
 }
 kernel void resolve(constant Frame &f [[buffer(6)]],
-                    device const Instance *last [[buffer(7)]],
-                    device const Instance *instances [[buffer(3)]],
                     texture2d<half,access::read> direct [[texture(0)]],
                     texture2d<half,access::read> surface [[texture(1)]],
                     texture2d<half,access::read> pigment [[texture(2)]],
-                    texture2d<half,access::read> oldSurface [[texture(3)]],
                     texture2d<half,access::read> light [[texture(5)]],
-                    texture2d<half,access::sample> history [[texture(6)]],
-                    texture2d<half,access::write> next [[texture(7)]],
-                    texture2d<half,access::write> out [[texture(8)]],
                     texture2d<half,access::sample> air [[texture(9)]],
+                    texture2d<half,access::write> current [[texture(11)]],
                     uint2 xy [[thread_position_in_grid]]) {
-    float2 size=float2(out.get_width(),out.get_height());
+    float2 size=float2(current.get_width(),current.get_height());
     float4 hit=float4(surface.read(xy));
     float3 n=hit.xyz;
     float4 base=float4(pigment.read(xy)), source=float4(direct.read(xy));
@@ -615,22 +613,94 @@ kernel void resolve(constant Frame &f [[buffer(6)]],
         #else
         color=film(haze(color,hit.w,d,pos.y)+daylight*shaft+volume.xyz*0.095f);
         #endif
-        if(f.number) {
-            float depth;
-            float2 prior=previousPixel(pos,uint(source.w),f,instances,last,size,depth);
-            if(all(prior>=0) && all(prior<size)) {
-                float4 ref=float4(oldSurface.read(uint2(prior)));
-                if(abs(ref.w-depth)<0.022f+depth*0.003f && dot(ref.xyz,n)>0.91f) {
-                    constexpr sampler linear(coord::pixel,filter::linear,address::clamp_to_edge);
-                    float3 past=float3(history.sample(linear,prior).xyz);
-                    float motion=length(prior-float2(xy)-0.5f);
-                    float keep=(base.w>0.8f?0.73f:0.87f)/(1+motion*0.045f);
-                    float limit=(source.w==0 && base.w<0.8f) ? 0.48f:0.18f;
-                    color=mix(color,clamp(past,color-limit,color+limit),keep);
-                }
+    } else color=film(color);
+    current.write(half4(half3(color),half(base.w)),xy);
+}
+
+// Reconstruct on the display grid, not the jittered ray grid. The current
+// frame and its neighbourhood are in the same display space as history.
+// Five bilinear taps approximate Catmull-Rom without the four far corners.
+float3 resampleHistory(texture2d<half,access::sample> history, float2 p) {
+    constexpr sampler linear(coord::pixel,filter::linear,address::clamp_to_edge);
+    float2 center=floor(p-0.5f)+0.5f, t=p-center;
+    float2 left=-0.5f*t*(1-t)*(1-t), right=-0.5f*t*t*(1-t);
+    float2 middle=1-left-right;
+    float2 mid=center+(t*(0.5f+t*(2-1.5f*t)))/middle;
+    float3 c=float3(history.sample(linear,mid).xyz)*(middle.x*middle.y);
+    c+=float3(history.sample(linear,float2(center.x-1,mid.y)).xyz)*(left.x*middle.y);
+    c+=float3(history.sample(linear,float2(center.x+2,mid.y)).xyz)*(right.x*middle.y);
+    c+=float3(history.sample(linear,float2(mid.x,center.y-1)).xyz)*(middle.x*left.y);
+    c+=float3(history.sample(linear,float2(mid.x,center.y+2)).xyz)*(middle.x*right.y);
+    return c/(1-(left.x+right.x)*(left.y+right.y));
+}
+
+kernel void reconstruct(constant Frame &f [[buffer(6)]],
+                        device const Instance *last [[buffer(7)]],
+                        device const Instance *instances [[buffer(3)]],
+                        texture2d<half,access::read> direct [[texture(0)]],
+                        texture2d<half,access::read> surface [[texture(1)]],
+                        texture2d<half,access::read> oldSurface [[texture(3)]],
+                        texture2d<half,access::sample> history [[texture(6)]],
+                        texture2d<half,access::write> next [[texture(7)]],
+                        texture2d<half,access::write> out [[texture(8)]],
+                        texture2d<half,access::read> current [[texture(11)]],
+                        uint2 xy [[thread_position_in_grid]]) {
+    int2 size=int2(current.get_width(),current.get_height());
+    float3 sum=0, squares=0, color=0;
+    float weight=0;
+    float nearest=1200, farthest=0;
+    uint2 anchor=xy;
+    for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++) {
+        uint2 q=uint2(clamp(int2(xy)+int2(x,y),int2(0),size-1));
+        float3 c=float3(current.read(q).xyz);
+        sum+=c;
+        squares+=c*c;
+        float2 offset=float2(x,y)+f.jitter;
+        float w=exp2(-3.55f*length_squared(offset));
+        weight+=w;
+        color+=w*c;
+
+        // A thin foreground silhouette owns the motion of the covered pixel,
+        // even on frames when the centre ray passes through a gap.
+        float depth=surface.read(q).w;
+        if(depth<=0) depth=1200;
+        if(depth<nearest) { nearest=depth; anchor=q; }
+        farthest=max(farthest,depth);
+    }
+    color/=weight;
+    if(f.number) {
+        float2 dims=float2(size);
+        bool edge=farthest-nearest>0.015f*nearest+0.01f;
+        if(!edge) anchor=xy;
+        float dist=surface.read(anchor).w;
+        float3 d=direction(float2(anchor),dims,f);
+        float3 p=dist>0 ? f.camera.eye.xyz+d*dist : f.previous.eye.xyz+d*1200;
+        uint object=uint(direct.read(anchor).w);
+        float depth;
+        float2 prior=previousPixel(p,object,f,instances,last,dims,depth);
+        // previousPixel addresses jittered raw hits. The stored colour is
+        // already centred: use only geometric motion to transport history.
+        float2 motion=prior+f.priorJitter-(float2(anchor)+0.5f+f.jitter);
+        float2 uv=float2(xy)+0.5f+motion;
+        if(all(uv>=0) && all(uv<dims) && all(prior>=0) && all(prior<dims)) {
+            float old=oldSurface.read(uint2(prior)).w;
+            bool matched=dist>0 ? abs(old-depth)<0.02f+depth*0.008f : old==0;
+            // Keep mixed coverage (leaves, fine chains, distant silhouettes)
+            // across alternating hits. Reject newly uncovered flat surfaces.
+            if(matched || edge) {
+                float3 mean=sum/9;
+                float3 deviation=sqrt(max(0.0f,squares/9-mean*mean));
+                float3 delta=resampleHistory(history,uv)-mean;
+                float3 bounds=deviation*(edge ? 1.15f : 1.55f)+0.012f;
+                float3 ratio=abs(delta)/bounds;
+                float3 clipped=mean+delta/max(1.0f,max(ratio.x,max(ratio.y,ratio.z)));
+                float keep=0.92f/(1+0.022f*length(motion));
+                if(!matched) keep*=object!=0 ? 0.28f : 0.89f;
+                if(current.read(xy).w>0.8h) keep=min(keep,0.68f);
+                color=mix(color,clipped,keep);
             }
         }
-    } else color=film(color);
+    }
     next.write(half4(half3(color),1),xy);
     #if !COURT
     out.write(half4(half3(color),1),xy);
@@ -648,7 +718,7 @@ kernel void heat(constant Frame &f [[buffer(6)]],
                  texture2d<half,access::write> out [[texture(8)]],
                  uint2 xy [[thread_position_in_grid]]) {
     float2 size=float2(out.get_width(),out.get_height());
-    float3 d=direction(float2(xy),size,f);
+    float3 d=direction(float2(xy)-f.jitter,size,f);
     float depth=surface.read(xy).w;
     if(depth<=0) depth=1200;
     float3 eye=f.camera.eye.xyz;

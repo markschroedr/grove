@@ -69,7 +69,7 @@ final class Engine {
     let world: MTLAccelerationStructure
     let worldDesc: MTLInstanceAccelerationStructureDescriptor
     let scratch: MTLBuffer
-    let trace, solve, advance, draw, bounce, mist, resolve, grab: MTLComputePipelineState
+    let trace, solve, advance, draw, bounce, mist, resolve, reconstruct, grab: MTLComputePipelineState
     let heat: MTLComputePipelineState?
     let finishes: MTLTexture?
     var light: Lighting?
@@ -124,6 +124,7 @@ final class Engine {
         bounce = try pipeline("bounce")
         mist = try pipeline("mist")
         resolve = try pipeline("resolve")
+        reconstruct = try pipeline("reconstruct")
         grab = try pipeline("grab")
         pick = d.buffer([F.zero, F.zero])
         let shapeSampler = try pipeline("sampleShape")
