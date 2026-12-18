@@ -6,6 +6,8 @@ A Swift and Metal playground for macOS. Throw a ring at a forked stump. It can c
 
 Inspired by Olivier St-Laurent’s [The Ultimate Physics Engine](https://youtu.be/xIOm2qzDXF4) and [Extreme Geometric Complexity](https://youtu.be/c2u4i48IZtM). Grove is an independent experiment, not an implementation of his unpublished algorithm.
 
+The courtyard takes visual inspiration from the Sponza Atrium benchmark: Marko Dabrović’s original model and Frank Meinl’s redesign at Crytek ([scene history](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/Sponza/README.md)). Grove generates its own geometry and materials. No meshes or textures from those models are included.
+
 ## Run
 
 Use a Mac with Metal ray tracing and the Swift compiler from Xcode or its Command Line Tools. Tested on Apple M4. Grove generates its scenes locally and compiles the Metal shaders at launch. No asset downloads or third-party libraries are required to play.
