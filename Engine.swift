@@ -90,7 +90,6 @@ final class Engine {
     let original: [Body]
 
     init(device d: MTLDevice, jungle: Jungle, release: [Body], grid: Int, extra: Int = 0) throws {
-        precondition(d.supportsRaytracing)
         device = d
         let q = d.makeCommandQueue()!
         queue = q

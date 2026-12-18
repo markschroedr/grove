@@ -3,15 +3,22 @@ import MetalKit
 import simd
 
 let args = CommandLine.arguments
+func fail(_ message: String) -> Never {
+    logLine("Grove: " + message)
+    exit(1)
+}
 func option(_ key: String, _ fallback: Int) -> Int {
-    guard let i = args.firstIndex(of: key), i + 1 < args.count else { return fallback }
-    return Int(args[i + 1])!
+    guard let i = args.firstIndex(of: key) else { return fallback }
+    let minimum = key == "--trees" ? 0 : (key == "--width" ? 2 : 1)
+    guard i + 1 < args.count, let value = Int(args[i + 1]), value >= minimum else {
+        fail("\(key) requires an integer of at least \(minimum).")
+    }
+    return value
 }
 let n = option("--bodies", 48)
 let detail = option("--detail", 4)
 let trees = option("--trees", 10000)
 let grid = option("--grid", 48)
-precondition(n > 0 && detail > 0 && grid > 0 && trees >= 0)
 let clear = args.contains("--clear")
 func release(_ count: Int) -> [Body] {
     var result = [Body(position: F(clear ? 0 : 1.03, 6, 0, 0))]
@@ -37,16 +44,22 @@ func release(_ count: Int) -> [Body] {
 let demo: Demo? = {
     guard let i = args.firstIndex(of: "--demo") else { return nil }
     guard i + 1 < args.count, let d = Demo(rawValue: args[i + 1]) else {
-        fatalError("Choose --demo atrium, rain, breakshot, vortex or steps")
+        fail("Choose --demo atrium, rain, breakshot, vortex or steps.")
     }
     return d
 }()
-let device = MTLCreateSystemDefaultDevice()!
+guard let device = MTLCreateSystemDefaultDevice(), device.supportsRaytracing else {
+    fail("This Mac needs a Metal device with ray tracing support.")
+}
 func makeEngine(_ scene: Demo?) -> Engine {
-    try! Engine(
-        device: device, jungle: Jungle(count: trees, detail: detail, demo: scene),
-        release: scene?.release(count: args.contains("--bodies") ? n : nil) ?? release(n),
-        grid: grid, extra: scene != nil || args.contains("--play") ? 48 : 0)
+    do {
+        return try Engine(
+            device: device, jungle: Jungle(count: trees, detail: detail, demo: scene),
+            release: scene?.release(count: args.contains("--bodies") ? n : nil) ?? release(n),
+            grid: grid, extra: scene != nil || args.contains("--play") ? 48 : 0)
+    } catch {
+        fail(error.localizedDescription)
+    }
 }
 
 func still(_ p: V = V(7, 5, 10)) -> Camera { Camera(from: p, to: V(0, 2.4, 0)) }
